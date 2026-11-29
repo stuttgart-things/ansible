@@ -92,7 +92,10 @@ playbooks:
           ollama_models:
             - gemma3:12b
             - bge-m3
-          ollama_chat_model: "{{ ollama_models[0] }}"
+          # One model in the list = embeddings only (the chat model is served
+          # elsewhere, e.g. sthings.container.llama_server_gpu); the chat check
+          # is skipped then.
+          ollama_chat_model: "{{ ollama_models[0] if (ollama_models | length) > 1 else '' }}"
           ollama_embedding_model: "{{ ollama_models[-1] }}"
           ollama_pull_timeout: 3600
 
@@ -339,7 +342,9 @@ playbooks:
               timeout: 300
               return_content: true
             register: ollama_chat
-            when: ollama_verify | bool
+            when:
+              - ollama_verify | bool
+              - ollama_chat_model | length > 0
             tags: [verify]
 
           - name: Embedding through the OpenAI-compatible API
@@ -368,7 +373,7 @@ playbooks:
           - name: The chat model runs on the GPU
             ansible.builtin.assert:
               that:
-                - ollama_chat.json.choices | length > 0
+                - ollama_chat_model | length == 0 or (ollama_chat.json.choices | length > 0)
                 - ollama_embedding.json.data[0].embedding | length > 0
                 - not (ollama_require_gpu | bool) or ('GPU' in ollama_ps.stdout)
               fail_msg: >-
@@ -376,7 +381,7 @@ playbooks:
                 {{ ollama_ps.stdout | default('') }}
               success_msg: >-
                 Ollama {{ ollama_api_version.json.version }} on {{ ollama_host }} --
-                chat "{{ ollama_chat.json.choices[0].message.content | trim }}",
+                chat "{{ (ollama_chat.json.choices[0].message.content | trim) if ollama_chat_model | length > 0 else 'skipped (embeddings only)' }}",
                 embedding dims {{ ollama_embedding.json.data[0].embedding | length }};
                 {{ ollama_ps.stdout_lines | join(' | ') }}
             when: ollama_verify | bool
