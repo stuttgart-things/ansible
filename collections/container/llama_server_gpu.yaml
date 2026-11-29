@@ -1,0 +1,413 @@
+---
+# stuttgart-things/harvester#526 follow-up: a chat model that needs a llama.cpp
+# fork next to Ollama. PrismML's ternary Bonsai GGUFs (Bonsai 2.5 27B, ~6 GB on
+# the GPU) do not load in stock llama.cpp or Ollama, only in
+# PrismML-Eng/llama.cpp. This play runs that fork's llama-server as a systemd
+# service with an OpenAI-compatible /v1 API; Ollama keeps the embedding model.
+playbooks:
+  - name: llama_server_gpu
+    play: |
+      ---
+      # =============================================================================
+      # llama-server (PrismML llama.cpp fork) on an NVIDIA GPU (Ubuntu)
+      # -----------------------------------------------------------------------------
+      # Runs after sthings.container.ollama_gpu on the same host: that play
+      # installs the NVIDIA driver, this one assumes it.
+      #
+      #   1. nvidia-smi sees the card (fails early when the driver is missing)
+      #   2. the fork's prebuilt CUDA release, unpacked to
+      #      /opt/llama-prism/<release>, /opt/llama-prism/current -> its bin dir
+      #   3. the GGUF from Hugging Face (file name resolved through the HF API by
+      #      suffix unless llama_server_model_file is set)
+      #   4. user `llama`, /etc/default/llama-server, systemd unit
+      #   5. /health, /v1/models, one chat call, and the process on the GPU
+      #
+      # Idempotent: a second run downloads nothing and restarts nothing. A new
+      # llama_server_release or model file restarts the service; old releases
+      # and models stay on disk.
+      #
+      # Why the settings are what they are:
+      #   PTQ1_0-mtp       PrismML's launcher prefers the PTQ1_0 band on CUDA
+      #                    (fastest decode there); the -mtp file carries the
+      #                    built-in multi-token draft head (+0.2 GiB).
+      #   thinking off     Backstage RAG-AI waits for the whole answer; a
+      #                    thinking model spends seconds before the first
+      #                    visible token. llama_server_thinking=true turns it
+      #                    back on (with the model card's thinking sampling).
+      #   context 32768    Backstage sends 20 chunks x 1000 chars plus the
+      #                    question; the 27B's hybrid attention keeps the KV
+      #                    cache small (~64 KiB/token -> ~2 GiB at 32k).
+      #   parallel 1       -c is split across slots; one slot keeps the full
+      #                    window for one request.
+      #   alias            a stable model id for clients, independent of the
+      #                    GGUF file name.
+      #
+      # Usage:
+      #   ansible-playbook -i inventory.ini sthings.container.llama_server_gpu
+      #
+      #   # the PQ2_0 band, thinking on
+      #   ansible-playbook -i inventory.ini sthings.container.llama_server_gpu \
+      #     -e llama_server_model_suffix=-PQ2_0-mtp.gguf -e llama_server_thinking=true
+      #
+      # Tags: gpu, install, model, service, verify
+      # =============================================================================
+
+      - name: llama-server (PrismML fork) on an NVIDIA GPU
+        hosts: "{{ target_host | default('all') }}"
+        become: true
+        gather_facts: true
+
+        vars:
+          # --- Release (PrismML-Eng/llama.cpp) ---
+          # prism-b12220-41c86f7: the release PrismML-Eng/Bonsai-demo pins; v7+
+          # binaries read the PTQ1_0/PQ2_0 Bonsai 2.5 files.
+          llama_server_release: prism-b12220-41c86f7
+          # Prebuilt CUDA builds: 12.4, 12.8, 13.3. Driver 580 reports CUDA
+          # 13.0, which runs the 12.8 build (13.3 needs a newer driver).
+          llama_server_cuda: "12.8"
+          llama_server_asset: "llama-{{ llama_server_release }}-bin-linux-cuda-{{ llama_server_cuda }}-x64.tar.gz"
+          llama_server_download_url: "https://github.com/PrismML-Eng/llama.cpp/releases/download/{{ llama_server_release }}/{{ llama_server_asset }}"
+          llama_server_base_dir: /opt/llama-prism
+
+          # --- Model ---
+          llama_server_model_repo: prism-ml/Ternary-Bonsai-2.5-27B-GGUF
+          llama_server_model_suffix: "-PTQ1_0-mtp.gguf"
+          llama_server_model_file: ""           # set to skip the HF API lookup
+          llama_server_models_dir: /var/lib/llama-server/models
+          llama_server_hf_token: ""             # only for gated/private repos
+
+          # --- Server ---
+          llama_server_host: 0.0.0.0
+          llama_server_port: 8080
+          llama_server_alias: bonsai-27b
+          llama_server_context: 32768
+          llama_server_parallel: 1
+          llama_server_ngl: 99
+          llama_server_thinking: false
+          llama_server_mtp: true                # speculative decoding with the built-in MTP head
+          llama_server_extra_args: []           # more llama-server flags, one list item each
+
+          # --- Verify ---
+          llama_server_require_gpu: true
+          llama_server_verify: true
+
+        tasks:
+          - name: Only Debian/Ubuntu x86_64 is supported
+            ansible.builtin.assert:
+              that:
+                - ansible_facts['os_family'] == 'Debian'
+                - ansible_facts['architecture'] == 'x86_64'
+              fail_msg: >-
+                llama_server_gpu supports Debian/Ubuntu on x86_64 only (the fork has
+                no arm64 CUDA build; found {{ ansible_facts['distribution'] }}
+                {{ ansible_facts['architecture'] }})
+            tags: [always]
+
+          # --- 1. GPU ------------------------------------------------------------------
+          - name: The NVIDIA driver is in place
+            ansible.builtin.command: >-
+              nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+            register: llama_nvidia_smi
+            changed_when: false
+            failed_when: false
+            when: llama_server_require_gpu | bool
+            tags: [gpu]
+
+          - name: GPU
+            ansible.builtin.assert:
+              that: llama_nvidia_smi.rc == 0 and (llama_nvidia_smi.stdout | length > 0)
+              fail_msg: >-
+                nvidia-smi failed. Run sthings.container.ollama_gpu first (driver with
+                open kernel modules), or set llama_server_require_gpu=false.
+              success_msg: "{{ llama_nvidia_smi.stdout_lines | join(' | ') }}"
+            when: llama_server_require_gpu | bool
+            tags: [gpu]
+
+          # --- 2. Release ----------------------------------------------------------------
+          - name: Group llama
+            ansible.builtin.group:
+              name: llama
+              system: true
+            tags: [install]
+
+          - name: Groups on the host
+            ansible.builtin.getent:
+              database: group
+            tags: [install]
+
+          - name: User llama (GPU device access through video/render)
+            ansible.builtin.user:
+              name: llama
+              group: llama
+              groups: "{{ ['video'] + (['render'] if 'render' in ansible_facts['getent_group'] else []) }}"
+              append: true
+              system: true
+              shell: /bin/false
+              home: /var/lib/llama-server
+              create_home: true
+            tags: [install]
+
+          - name: Directories
+            ansible.builtin.file:
+              path: "{{ item.path }}"
+              state: directory
+              owner: "{{ item.owner }}"
+              group: "{{ item.owner }}"
+              mode: "0755"
+            loop:
+              - {path: "{{ llama_server_base_dir }}/{{ llama_server_release }}", owner: root}
+              - {path: "{{ llama_server_models_dir }}", owner: llama}
+            tags: [install, model]
+
+          - name: Release already unpacked
+            ansible.builtin.find:
+              paths: "{{ llama_server_base_dir }}/{{ llama_server_release }}"
+              patterns: llama-server
+              recurse: true
+              file_type: file
+            register: llama_found
+            tags: [install]
+
+          - name: Download and unpack {{ llama_server_release }} (CUDA {{ llama_server_cuda }})
+            ansible.builtin.unarchive:
+              src: "{{ llama_server_download_url }}"
+              dest: "{{ llama_server_base_dir }}/{{ llama_server_release }}"
+              remote_src: true
+              owner: root
+              group: root
+            when: llama_found.matched == 0
+            tags: [install]
+
+          - name: Find llama-server in the release
+            ansible.builtin.find:
+              paths: "{{ llama_server_base_dir }}/{{ llama_server_release }}"
+              patterns: llama-server
+              recurse: true
+              file_type: file
+            register: llama_found
+            tags: [install, service]
+
+          - name: The release has llama-server
+            ansible.builtin.assert:
+              that: llama_found.matched > 0
+              fail_msg: "no llama-server in {{ llama_server_asset }}"
+            tags: [install, service]
+
+          - name: Link current to the release's bin dir
+            ansible.builtin.file:
+              src: "{{ llama_found.files[0].path | dirname }}"
+              dest: "{{ llama_server_base_dir }}/current"
+              state: link
+              force: true
+            notify: Restart llama-server
+            tags: [install]
+
+          # --- 3. Model ------------------------------------------------------------------
+          - name: Look up the GGUF file name on Hugging Face
+            ansible.builtin.uri:
+              url: "https://huggingface.co/api/models/{{ llama_server_model_repo }}"
+              headers: "{{ {'Authorization': 'Bearer ' ~ llama_server_hf_token} if llama_server_hf_token | length > 0 else {} }}"
+              return_content: true
+            register: llama_hf_model
+            when: llama_server_model_file | length == 0
+            tags: [model]
+
+          - name: Pick the model file
+            ansible.builtin.set_fact:
+              llama_model_file: >-
+                {{ llama_server_model_file if llama_server_model_file | length > 0
+                   else (llama_hf_model.json.siblings | map(attribute='rfilename')
+                         | select('search', (llama_server_model_suffix | regex_escape) ~ '$')
+                         | list | first | default('')) }}
+            tags: [model, service]
+
+          - name: The repo has a file ending in {{ llama_server_model_suffix }}
+            ansible.builtin.assert:
+              that: llama_model_file | length > 0
+              fail_msg: >-
+                no *{{ llama_server_model_suffix }} in {{ llama_server_model_repo }}:
+                {{ llama_hf_model.json.siblings | default([]) | map(attribute='rfilename') | list }}
+              success_msg: "{{ llama_server_model_repo }}/{{ llama_model_file }}"
+            tags: [model, service]
+
+          - name: Download the model (~6-8 GB, once)
+            ansible.builtin.get_url:
+              url: "https://huggingface.co/{{ llama_server_model_repo }}/resolve/main/{{ llama_model_file }}"
+              dest: "{{ llama_server_models_dir }}/{{ llama_model_file | basename }}"
+              headers: "{{ {'Authorization': 'Bearer ' ~ llama_server_hf_token} if llama_server_hf_token | length > 0 else {} }}"
+              owner: llama
+              group: llama
+              mode: "0644"
+              timeout: 600
+            async: 3600
+            poll: 15
+            notify: Restart llama-server
+            tags: [model]
+
+          # --- 4. Service ----------------------------------------------------------------
+          - name: Arguments
+            ansible.builtin.set_fact:
+              llama_args: "{{ llama_args_base + llama_args_sampling + llama_args_mtp + llama_server_extra_args }}"
+            vars:
+              llama_args_base:
+                - "-m"
+                - "{{ llama_server_models_dir }}/{{ llama_model_file | basename }}"
+                - "--alias"
+                - "{{ llama_server_alias }}"
+                - "--host"
+                - "{{ llama_server_host }}"
+                - "--port"
+                - "{{ llama_server_port | string }}"
+                - "-ngl"
+                - "{{ llama_server_ngl | string }}"
+                - "-fa"
+                - "on"
+                - "-c"
+                - "{{ llama_server_context | string }}"
+                - "-np"
+                - "{{ llama_server_parallel | string }}"
+                - "--jinja"
+              # model card values: thinking temp 1.0 / top-p 0.95; without
+              # thinking the Qwen non-thinking defaults (0.7 / 0.8)
+              llama_args_sampling: >-
+                {{ ['--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0']
+                   if llama_server_thinking | bool else
+                   ['--temp', '0.7', '--top-p', '0.8', '--top-k', '20', '--min-p', '0',
+                    '--reasoning-budget', '0',
+                    '--chat-template-kwargs', '{"enable_thinking":false}'] }}
+              llama_args_mtp: >-
+                {{ ['--spec-type', 'draft-mtp', '--spec-draft-n-max', '3', '--spec-draft-p-min', '0.1']
+                   if (llama_server_mtp | bool) and (llama_model_file is search('-mtp[.]gguf$')) else [] }}
+            tags: [service]
+
+          - name: No argument contains a space or a quote
+            ansible.builtin.assert:
+              that:
+                - llama_args | select('search', ' ') | list | length == 0
+                - llama_args | select('search', "'") | list | length == 0
+              fail_msg: "systemd passes LLAMA_SERVER_ARGS split on whitespace: {{ llama_args }}"
+            tags: [service]
+
+          - name: Server settings
+            ansible.builtin.copy:
+              dest: /etc/default/llama-server
+              owner: root
+              group: root
+              mode: "0644"
+              content: |
+                # managed by sthings.container.llama_server_gpu
+                # systemd splits $LLAMA_SERVER_ARGS on whitespace and does no
+                # quoting, so no argument may contain a space.
+                LLAMA_SERVER_ARGS='{{ llama_args | join(' ') }}'
+            notify: Restart llama-server
+            tags: [service]
+
+          - name: Systemd unit
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/llama-server.service
+              owner: root
+              group: root
+              mode: "0644"
+              content: |
+                # managed by sthings.container.llama_server_gpu
+                [Unit]
+                Description=llama-server (PrismML llama.cpp fork)
+                After=network-online.target
+                Wants=network-online.target
+
+                [Service]
+                EnvironmentFile=/etc/default/llama-server
+                Environment=LD_LIBRARY_PATH={{ llama_server_base_dir }}/current
+                WorkingDirectory={{ llama_server_base_dir }}/current
+                ExecStart={{ llama_server_base_dir }}/current/llama-server $LLAMA_SERVER_ARGS
+                User=llama
+                Group=llama
+                Restart=always
+                RestartSec=3
+
+                [Install]
+                WantedBy=multi-user.target
+            notify: Restart llama-server
+            tags: [service]
+
+          - name: Apply changed settings
+            ansible.builtin.meta: flush_handlers
+            tags: [service]
+
+          - name: llama-server enabled and running
+            ansible.builtin.systemd_service:
+              name: llama-server
+              enabled: true
+              state: started
+              daemon_reload: true
+            tags: [service]
+
+          # --- 5. Verify -----------------------------------------------------------------
+          - name: Wait until the model is loaded
+            ansible.builtin.uri:
+              url: "http://127.0.0.1:{{ llama_server_port }}/health"
+              status_code: 200
+            register: llama_health
+            until: llama_health.status == 200
+            retries: 60
+            delay: 5
+            tags: [verify]
+
+          - name: Models through the OpenAI-compatible API
+            ansible.builtin.uri:
+              url: "http://127.0.0.1:{{ llama_server_port }}/v1/models"
+              return_content: true
+            register: llama_models
+            when: llama_server_verify | bool
+            tags: [verify]
+
+          - name: Chat through the OpenAI-compatible API
+            ansible.builtin.uri:
+              url: "http://127.0.0.1:{{ llama_server_port }}/v1/chat/completions"
+              method: POST
+              body_format: json
+              body:
+                model: "{{ llama_server_alias }}"
+                max_tokens: 64
+                messages:
+                  - role: user
+                    content: "Antworte nur mit: ok"
+              timeout: 300
+              return_content: true
+            register: llama_chat
+            when: llama_server_verify | bool
+            tags: [verify]
+
+          - name: Processes on the GPU
+            ansible.builtin.command: >-
+              nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader
+            register: llama_gpu_apps
+            changed_when: false
+            when:
+              - llama_server_verify | bool
+              - llama_server_require_gpu | bool
+            tags: [verify]
+
+          - name: llama-server answers and runs on the GPU
+            ansible.builtin.assert:
+              that:
+                - llama_server_alias in (llama_models.json.data | map(attribute='id') | list)
+                - llama_chat.json.choices | length > 0
+                - not (llama_server_require_gpu | bool) or ('llama-server' in llama_gpu_apps.stdout)
+              fail_msg: >-
+                chat failed or llama-server is not on the GPU. nvidia-smi:
+                {{ llama_gpu_apps.stdout | default('') }}
+              success_msg: >-
+                llama-server {{ llama_server_release }} on {{ llama_server_host }}:{{ llama_server_port }}
+                -- model {{ llama_server_alias }} ({{ llama_model_file | basename }}),
+                chat "{{ llama_chat.json.choices[0].message.content | trim }}";
+                GPU: {{ llama_gpu_apps.stdout_lines | default([]) | join(' | ') }}
+            when: llama_server_verify | bool
+            tags: [verify]
+
+        handlers:
+          - name: Restart llama-server
+            ansible.builtin.systemd_service:
+              name: llama-server
+              state: restarted
+              daemon_reload: true
