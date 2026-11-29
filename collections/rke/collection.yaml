@@ -19,12 +19,12 @@ requirements: |
   roles:
     - src: https://github.com/stuttgart-things/deploy-configure-rke.git
       scm: git
-      # 2026.11.24 -- rke2_authentication_config_src: a complete
-      # AuthenticationConfiguration copied to the server nodes as it is, plus an
-      # issuer check before writing it (deploy-configure-rke#56,
-      # stuttgart-things#4879); worker label by name (#55); Cilium
-      # k8sServiceHost 127.0.0.1 on multinode RKE2 (#53).
-      version: 2026.11.24
+      # 2026.11.29 -- join token no longer in -v/--diff output (no_log,
+      # rke_no_log_secrets), config.yaml 0600 without a restart
+      # (deploy-configure-rke#60, stuttgart-things#5120); optional etcd
+      # snapshots to S3 via rke2_etcd_s3_config_secret (#61, stuttgart-things#5121).
+      # Before: 2026.11.24 -- authentication config from a file + issuer check (#56).
+      version: 2026.11.29
     - src: https://github.com/stuttgart-things/configure-rke-node.git
       scm: git
       # 2026.11.19 -- inotify limits persisted in /etc/sysctl.d/90-inotify.conf
