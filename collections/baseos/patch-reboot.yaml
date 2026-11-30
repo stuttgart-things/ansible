@@ -1,0 +1,166 @@
+---
+playbooks:
+  - name: patch_reboot
+    play: |
+      ---
+      # =============================================================================
+      # Patch + reboot for hosts WITHOUT Kubernetes (stuttgart-things#4590)
+      # -----------------------------------------------------------------------------
+      # Kubernetes nodes get their reboots from kured. Plain VMs (the self-hosted
+      # CI runners) get them from here: apt full upgrade, autoremove (old kernels
+      # also fill /boot), then a reboot only if /var/run/reboot-required exists.
+      #
+      # One host at a time (serial: 1). A host with a running CI job
+      # (`pgrep -f Runner.Worker`) is skipped -- before patching AND again just
+      # before the reboot, because a job may have started during the upgrade.
+      # A skipped host is the correct outcome, the next run catches it.
+      #
+      #   ansible-playbook -i inventory sthings.baseos.patch_reboot
+      #   ansible-playbook -i inventory sthings.baseos.patch_reboot -e patch_force=true      # ignore running jobs
+      #   ansible-playbook -i inventory sthings.baseos.patch_reboot -e patch_reboot=false    # patch only
+      #
+      # Debian/Ubuntu only (apt); other hosts end with a message.
+      # =============================================================================
+
+      - name: Patch and reboot when required, one host at a time
+        hosts: "{{ target_host | default('all') }}"
+        become: true
+        gather_facts: true
+        serial: 1
+
+        vars:
+          patch_force: false            # true = patch/reboot even while a CI job runs
+          patch_reboot: true            # false = install updates only
+          patch_autoremove: true        # old kernels -> keeps /boot from filling up
+          patch_reboot_timeout: 900
+          # systemd units that must be active again after the reboot
+          # (glob; empty list = no check). Default: GitHub Actions runners.
+          patch_expect_units: ["actions.runner.*"]
+
+        pre_tasks:
+          # The stage-time execute-ansible pipeline hands its vars file in as
+          # -e path_to_vars_file=<workdir>/vars (see disk_cleanup).
+          - name: Include vars
+            ansible.builtin.include_vars: "{{ path_to_vars_file }}.yaml"
+            when: path_to_vars_file is defined
+            tags: always
+
+        tasks:
+          - name: Announce skip (no apt)
+            ansible.builtin.debug:
+              msg: "{{ inventory_hostname }}: package manager {{ ansible_facts['pkg_mgr'] }} -> skipping"
+            when: ansible_facts['pkg_mgr'] != 'apt'
+
+          - name: End host (no apt)
+            ansible.builtin.meta: end_host
+            when: ansible_facts['pkg_mgr'] != 'apt'
+
+          - name: Check whether a CI job is running (before patching)
+            ansible.builtin.shell:
+              cmd: pgrep -f '[R]unner.Worker'
+              executable: /bin/bash
+            register: job_before
+            changed_when: false
+            failed_when: false
+            check_mode: false
+
+          - name: Announce skip (job running)
+            ansible.builtin.debug:
+              msg: >-
+                {{ inventory_hostname }}: a CI job is running (PID
+                {{ job_before.stdout_lines | join(', ') }}) -> skipping.
+                Override with -e patch_force=true
+            when: job_before.rc == 0 and not (patch_force | bool)
+
+          - name: End host (job running)
+            ansible.builtin.meta: end_host
+            when: job_before.rc == 0 and not (patch_force | bool)
+
+          - name: Kernel before
+            ansible.builtin.command: uname -r
+            register: kernel_before
+            changed_when: false
+
+          - name: Install all updates (apt full-upgrade)
+            ansible.builtin.apt:
+              update_cache: true
+              cache_valid_time: 600
+              upgrade: dist
+              autoremove: "{{ patch_autoremove | bool }}"
+              autoclean: true
+            environment:
+              DEBIAN_FRONTEND: noninteractive
+            register: apt_result
+
+          - name: Is a reboot required?
+            ansible.builtin.stat:
+              path: /var/run/reboot-required
+            register: reboot_required
+
+          - name: Packages that asked for the reboot
+            ansible.builtin.command: cat /var/run/reboot-required.pkgs
+            register: reboot_pkgs
+            changed_when: false
+            failed_when: false
+            when: reboot_required.stat.exists
+
+          - name: Check again for a CI job (one may have started during the upgrade)
+            ansible.builtin.shell:
+              cmd: pgrep -f '[R]unner.Worker'
+              executable: /bin/bash
+            register: job_after
+            changed_when: false
+            failed_when: false
+            check_mode: false
+            when: reboot_required.stat.exists and (patch_reboot | bool)
+
+          - name: Reboot
+            ansible.builtin.reboot:
+              reboot_timeout: "{{ patch_reboot_timeout }}"
+              msg: "patch_reboot: {{ reboot_pkgs.stdout_lines | default([]) | join(', ') }}"
+            register: reboot_done
+            when:
+              - reboot_required.stat.exists
+              - patch_reboot | bool
+              - job_after.rc != 0 or (patch_force | bool)
+
+          - name: Expected units active again
+            ansible.builtin.shell:
+              cmd: |
+                set -o pipefail
+                for u in {{ patch_expect_units | map('quote') | join(' ') }}; do
+                  units=$(systemctl list-units --type=service --all --no-legend "$u" | awk '{print $1}')
+                  [ -n "$units" ] || continue
+                  for x in $units; do
+                    for i in $(seq 1 30); do
+                      [ "$(systemctl is-active "$x")" = active ] && break
+                      sleep 5
+                    done
+                    echo "$x $(systemctl is-active "$x")"
+                  done
+                done
+              executable: /bin/bash
+            register: units_after
+            changed_when: false
+            failed_when: units_after.stdout_lines | reject('search', ' active$') | list | length > 0
+            when:
+              - reboot_done is changed
+              - patch_expect_units | length > 0
+
+          - name: Kernel after
+            ansible.builtin.command: uname -r
+            register: kernel_after
+            changed_when: false
+
+          - name: Summary
+            ansible.builtin.debug:
+              msg:
+                - "host:            {{ inventory_hostname }}"
+                - "updates applied: {{ apt_result.changed }}"
+                - "reboot required: {{ reboot_required.stat.exists }} {{ reboot_pkgs.stdout_lines | default([]) }}"
+                - >-
+                  rebooted:        {{ reboot_done is changed }}{{
+                  ' (skipped: CI job started during the upgrade -- next run)' if
+                  (reboot_required.stat.exists and (patch_reboot | bool) and reboot_done is skipped) else '' }}
+                - "kernel:          {{ kernel_before.stdout }} -> {{ kernel_after.stdout }}"
+                - "units:           {{ units_after.stdout_lines | default([]) }}"
