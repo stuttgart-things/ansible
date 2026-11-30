@@ -166,19 +166,28 @@ playbooks:
               set -euo pipefail
               f="$HOME/.claude/settings.json"
               [ -s "$f" ] || echo '{}' > "$f"
-              jq -e --arg c "$HOOK" '[.hooks.SessionStart[]?.hooks[]?.command] | index($c)' "$f" >/dev/null && exit 0
-              jq --arg c "$HOOK" '.hooks.SessionStart += [{"matcher": "startup", "hooks": [{"type": "command", "command": $c}]}]' "$f" > "$f.tmp"
+              # Matcher startup|resume: a resumed session (claude -c / --resume) gets
+              # the status too. An entry with the old matcher (startup) is updated.
+              cur=$(jq -r --arg c "$HOOK" '[.hooks.SessionStart[]? | select(any(.hooks[]?; .command == $c)) | .matcher // ""] | first // "none"' "$f")
+              [ "$cur" = "$MATCHER" ] && exit 0
+              if [ "$cur" = none ]; then
+                jq --arg c "$HOOK" --arg m "$MATCHER" '.hooks.SessionStart += [{"matcher": $m, "hooks": [{"type": "command", "command": $c}]}]' "$f" > "$f.tmp"
+                echo added
+              else
+                jq --arg c "$HOOK" --arg m "$MATCHER" '(.hooks.SessionStart[] | select(any(.hooks[]?; .command == $c)) | .matcher) = $m' "$f" > "$f.tmp"
+                echo updated
+              fi
               mv "$f.tmp" "$f"
-              echo added
             args:
               executable: /bin/bash
             environment:
               HOME: "{{ developer_user_dir }}"
               HOOK: 'command -v dev-status >/dev/null && { echo "Status of this dev VM (dev-status; ✗/! = needs attention before work):"; dev-status --raw; } || true'
+              MATCHER: "startup|resume"
             become: true
             become_user: "{{ developer }}"
             register: claude_hook
-            changed_when: "'added' in claude_hook.stdout"
+            changed_when: claude_hook.stdout in ['added', 'updated']
 
           - name: Drop the separate dev-status login block
             ansible.builtin.blockinfile:
