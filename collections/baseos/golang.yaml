@@ -16,6 +16,7 @@ playbooks:
           goreleaser_version: 2.19.0 # datasource=github-tags depName=goreleaser/goreleaser
           ko_version: 0.19.1 # datasource=github-tags depName=ko-build/ko
           cobracli_version: latest
+          goimports_version: v0.53.0 # datasource=go depName=golang.org/x/tools
 
           # USE WITH EXISTING USER
           go_username: sthings
@@ -106,6 +107,11 @@ playbooks:
             ansible.builtin.shell: |
               ./go install github.com/spf13/cobra-cli@v{{ cobracli_version }}
               ./go install github.com/golangci/golangci-lint/cmd/golangci-lint@{{ golangci_version }}
+              # goimports: the sthings-dev Claude Code plugin formats *.go with it after
+              # every edit (gofmt otherwise). GOBIN on the system PATH, for every user.
+              # Newer x/tools may need a newer Go than golang_version: go fetches that
+              # toolchain itself (GOTOOLCHAIN=auto, the default).
+              GOBIN=/usr/local/bin ./go install golang.org/x/tools/cmd/goimports@{{ goimports_version }}
             args:
               chdir: "{{ golang_install_dir }}/go/bin/"
 

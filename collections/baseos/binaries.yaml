@@ -137,8 +137,32 @@ vars:
       # waehrend die CLI bei v2.4.x stand.
       crossplane_version: 2.5.0 # datasource=github-tags depName=crossplane/cli
       sops_version: 3.13.3 # datasource=github-tags depName=getsops/sops
+      # actionlint + shellcheck: the sthings-dev Claude Code plugin's PostToolUse
+      # hook lints workflows and shell scripts with them (a missing one is skipped).
+      actionlint_version: 1.7.12 # datasource=github-tags depName=rhysd/actionlint
+      shellcheck_version: 0.11.0 # datasource=github-tags depName=koalaman/shellcheck
 
       bin:
+        actionlint:
+          bin_name: actionlint
+          bin_version: "{{ actionlint_version }}"
+          check_bin_version_before_installing: true
+          source_url: "https://github.com/rhysd/actionlint/releases/download/v{{ actionlint_version }}/actionlint_{{ actionlint_version }}_linux_amd64.tar.gz"
+          bin_to_copy: actionlint
+          to_remove: actionlint
+          bin_dir: "/usr/local/bin"
+          version_cmd: " --version"
+          target_version: "{{ actionlint_version }}"
+        shellcheck:
+          bin_name: shellcheck
+          bin_version: "{{ shellcheck_version }}"
+          check_bin_version_before_installing: true
+          source_url: "https://github.com/koalaman/shellcheck/releases/download/v{{ shellcheck_version }}/shellcheck-v{{ shellcheck_version }}.linux.x86_64.tar.xz"
+          bin_to_copy: "shellcheck-v{{ shellcheck_version }}/shellcheck"
+          to_remove: "shellcheck-v{{ shellcheck_version }}"
+          bin_dir: "/usr/local/bin"
+          version_cmd: " --version"
+          target_version: "{{ shellcheck_version }}"
         sops:
           bin_name: sops
           bin_version: "{{ sops_version }}"

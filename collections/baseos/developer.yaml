@@ -493,6 +493,16 @@ playbooks:
             - "{{ developer_user_dir }}/.local/bin"
             - "{{ developer_user_dir }}/.claude/bin"
           shell_rc: "{{ developer_user_dir }}/.bashrc"
+          # Claude Code plugins (skills, hooks, commands) from the stuttgart-things
+          # marketplace. Installed for the developer (user scope) when missing;
+          # updates on existing VMs: `task -g claude:update` (stuttgart-things/tasks
+          # dev/claude.yaml). An empty list skips this.
+          claude_marketplace: stuttgart-things
+          claude_marketplace_repo: stuttgart-things/claude-plugins
+          claude_plugins:
+            - sthings-dev
+            - labul
+            - portal
 
         tasks:
           - name: Ensure curl is installed
@@ -542,6 +552,43 @@ playbooks:
             ansible.builtin.debug:
               msg: "Claude Code installed: {{ claude_version.stdout }}"
             when: claude_version.stdout is defined
+
+          - name: Add the {{ claude_marketplace }} plugin marketplace
+            ansible.builtin.shell: |
+              set -o pipefail
+              if claude plugin marketplace list | grep -q '{{ claude_marketplace_repo }}'; then
+                echo present
+              else
+                claude plugin marketplace add '{{ claude_marketplace_repo }}'
+              fi
+            args:
+              executable: /bin/bash
+            environment:
+              HOME: "{{ developer_user_dir }}"
+              PATH: "{{ claude_bin_dir }}:{{ ansible_env.PATH }}"
+            become_user: "{{ developer }}"
+            register: claude_marketplace_add
+            changed_when: claude_marketplace_add.stdout != 'present'
+            when: claude_bin_dir is defined and claude_plugins | length > 0
+
+          - name: Install Claude Code plugins ({{ claude_marketplace }})
+            ansible.builtin.shell: |
+              set -o pipefail
+              if claude plugin list --json | grep -q '"id": "{{ item }}@{{ claude_marketplace }}"'; then
+                echo present
+              else
+                claude plugin install '{{ item }}@{{ claude_marketplace }}'
+              fi
+            args:
+              executable: /bin/bash
+            environment:
+              HOME: "{{ developer_user_dir }}"
+              PATH: "{{ claude_bin_dir }}:{{ ansible_env.PATH }}"
+            become_user: "{{ developer }}"
+            loop: "{{ claude_plugins }}"
+            register: claude_plugin_install
+            changed_when: claude_plugin_install.stdout != 'present'
+            when: claude_bin_dir is defined
 
   - name: tmux
     play: |
