@@ -54,6 +54,18 @@
       "prBodyNotes": [
         "⚠️ Update `node_exporter_checksums` in `collections/baseos/monitoring.yaml` in this PR (sha256 from the release's `sha256sums.txt`) — Molecule does not catch a stale checksum."
       ]
+    },
+    {
+      "description": "KARGO CLI (collections/container/kargo.yaml) = THE KARGO SERVER. kargo_version TRACKS THE KARGO CHART ITSELF (SAME datasource/depName AS stuttgart-things/flux apps/kargo AND cicd/platform/components/kargo), SO THE CLI IS OFFERED EXACTLY THE CHART'S VERSIONS, IN THE SAME GROUP NAME AND AFTER THE SAME 3-DAY RELEASE AGE AS THE flux REPO. THE CAP KEEPS IT ON THE SERVER'S MINOR: RAISE IT IN THE SAME CHANGE THAT MOVES THE SERVER TO A NEW MINOR (stuttgart-things/stuttgart-things#5230). RENOVATE CANNOT FILL IN kargo_checksums; THE PLAY'S ASSERT MAKES MOLECULE RED UNTIL SOMEONE DOES",
+      "matchDepNames": [
+        "ghcr.io/akuity/kargo-charts/kargo"
+      ],
+      "groupName": "kargo",
+      "minimumReleaseAge": "3 days",
+      "allowedVersions": "<1.13.0",
+      "prBodyNotes": [
+        "⚠️ Add the sha256 for the new version to `kargo_checksums` in `collections/container/kargo.yaml` in this PR (command next to the dict). Merge after the Kargo server runs this version (`stuttgart-things/flux`, `KARGO_VERSION`)."
+      ]
     }
   ],
   "customManagers": [

@@ -34,3 +34,8 @@
 
 - name: Install tools
   ansible.builtin.import_playbook: sthings.container.tools
+
+# Also what keeps a Renovate bump of kargo_version red until its sha256 is
+# added: the play asserts a checksum exists for the version it installs.
+- name: Install the Kargo CLI
+  ansible.builtin.import_playbook: sthings.container.kargo

@@ -256,6 +256,11 @@ playbooks:
       - name: Install container tools
         ansible.builtin.import_playbook: sthings.container.tools
 
+      # Kargo CLI, pinned to the Kargo server's version (stuttgart-things#5230).
+      # Dev VMs only -- not in the runner tool chain (sthings.container.tools).
+      - name: Install the Kargo CLI
+        ansible.builtin.import_playbook: sthings.container.kargo
+
       - name: Install nerdctl
         ansible.builtin.import_playbook: sthings.container.nerdctl
 

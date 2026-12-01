@@ -87,6 +87,7 @@ ansible-galaxy collection install https://github.com/stuttgart-things/ansible/re
 | Playbook | Description |
 |----------|-------------|
 | `sthings.container.tools` | Install CLI tools for Kubernetes and cloud-native workflows |
+| `sthings.container.kargo` | Install the Kargo CLI (single binary, sha256-verified), pinned to the Kargo server's version. Part of `sthings.baseos.dev`, not of the runner tool chain |
 
 ## HELM PROFILES
 
@@ -142,6 +143,20 @@ Profiles are used with `sthings.container.deploy_to_k8s -e profile=<name>`:
 | kubectl-slice | 1.4.2 |
 | glab | 1.89.0 |
 | vals | 0.43.7 |
+
+## KARGO CLI (`sthings.container.kargo`)
+
+Pinned to the version of the Kargo server on machinery-dev (1.12; `kargo_version` follows the Kargo chart, see `renovate.json`). Installed on dev VMs by `sthings.baseos.dev` (stuttgart-things/stuttgart-things#5230).
+
+```bash
+kargo version --client
+kargo login https://kargo.machinery-dev.sthings-vsphere.labul.sva.de --sso   # ZITADEL, interactive
+kargo verify stage machinery-dev --project kargo-machinery
+kargo get freight --project kargo-machinery
+kargo promote --project kargo-machinery --freight <freight> --stage machinery-dev
+```
+
+**Not in the runner tool chain** (`sthings.container.tools`, which the create-vm template's `runner_toolchain` installs): no workflow calls the CLI. Promotions are done by the Kargo controller, which commits and opens its own pull requests. And the only login is interactive SSO, so a runner would need a long-lived Kargo token on a host shared by all repos. When a workflow does need a promote step, add `sthings.container.kargo` to the runner plays and give that job a scoped token.
 
 ## USAGE
 

@@ -40,7 +40,7 @@ ansible-galaxy collection install https://github.com/stuttgart-things/ansible/re
 
 | Playbook | Description |
 |----------|-------------|
-| `sthings.baseos.dev` | Full dev machine setup (setup + binaries + ansible + golang + pre-commit + semantic-release + docker + container tools + nerdctl + podman + vhs + claude-code + starship + tmux + vscode-color + kind cluster) |
+| `sthings.baseos.dev` | Full dev machine setup (setup + binaries + ansible + golang + pre-commit + semantic-release + docker + container tools + kargo CLI + nerdctl + podman + vhs + claude-code + starship + tmux + vscode-color + kind cluster) |
 | `sthings.baseos.dev_config` | Post-dev configuration: restart containerd, create .kube dir, install KCL |
 | `sthings.baseos.ansible` | Install Python3, virtualenv, Ansible (v12.3.0) and Python packages (kubernetes, openshift, hvac, pyvmomi) |
 | `sthings.baseos.golang` | Install Go (v1.25.1) with golangci-lint, goreleaser (v2.14.3), ko (v0.18.0), cobra-cli, goimports, protobuf |
