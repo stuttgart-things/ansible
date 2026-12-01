@@ -17,6 +17,22 @@ playbooks:
               src: k3s.yaml
               dest: "{{ k3s_config_path }}"
 
+          # kubectl is k3s's own (the installer links /usr/local/bin/kubectl to
+          # k3s), so it always matches the cluster -- no separate download, no
+          # Renovate pin that could drift from k3s (ansible#1491). The installer
+          # skips the link when the path exists, so a kubectl this play used to
+          # download (a regular file) is removed first; a link is left alone.
+          - name: Check for a downloaded kubectl
+            ansible.builtin.stat:
+              path: /usr/local/bin/kubectl
+            register: k3s_kubectl_path
+
+          - name: Remove the downloaded kubectl, k3s links its own
+            ansible.builtin.file:
+              path: /usr/local/bin/kubectl
+              state: absent
+            when: k3s_kubectl_path.stat.exists and not k3s_kubectl_path.stat.islnk
+
           - name: Install k3s
             ansible.builtin.shell: |
               curl -sfL https://get.k3s.io | sh -s - --config={{ k3s_config_path }}
@@ -70,7 +86,6 @@ vars:
       ---
       cilium_version: 0.20.3 # datasource=github-tags depName=cilium/cilium-cli
       helm_version: 4.3.2 # datasource=github-tags depName=helm/helm
-      kubectl_version: v1.30.2 # datasource=github-releases depName=kubernetes/kubernetes
       k9s_version: 0.51.0 # datasource=github-tags depName=derailed/k9s
 
       kube_proxy_replacement: true
@@ -101,16 +116,6 @@ vars:
           bin_dir: "/usr/local/bin"
           version_cmd: " version"
           target_version: "{{ helm_version }}"
-        kubectl:
-          bin_name: "kubectl"
-          bin_version: "{{ kubectl_version }}"
-          check_bin_version_before_installing: true
-          source_url: "https://dl.k8s.io/{{ kubectl_version }}/bin/linux/amd64/kubectl"
-          bin_to_copy: "kubectl"
-          to_remove: "kubectl"
-          bin_dir: "/usr/local/bin"
-          version_cmd: " version --client"
-          target_version: "{{ kubectl_version }}"
         k9s:
           bin_name: "k9s"
           bin_version: "{{ k9s_version }}"
