@@ -45,6 +45,15 @@
         "github-actions"
       ],
       "allowedVersions": "<3.15"
+    },
+    {
+      "description": "node_exporter IS INSTALLED WITH A PINNED sha256 (collections/baseos/monitoring.yaml, node_exporter_checksums). RENOVATE BUMPS ONLY THE VERSION, AND MOLECULE DOES NOT RUN THAT PLAY, SO #1492 WENT GREEN WITH THE 1.12.1 CHECKSUM NEXT TO 1.13.1 WHICH FAILS get_url ON EVERY HOST. THE NOTE PUTS THE STEP INTO THE PR ITSELF",
+      "matchDepNames": [
+        "prometheus/node_exporter"
+      ],
+      "prBodyNotes": [
+        "⚠️ Update `node_exporter_checksums` in `collections/baseos/monitoring.yaml` in this PR (sha256 from the release's `sha256sums.txt`) — Molecule does not catch a stale checksum."
+      ]
     }
   ],
   "customManagers": [
