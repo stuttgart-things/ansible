@@ -1,0 +1,85 @@
+---
+playbooks:
+  - name: kargo
+    play: |
+      ---
+      # =============================================================================
+      # kargo -- the Kargo CLI on the hosts platform work happens on
+      # -----------------------------------------------------------------------------
+      # So reverify, promote and status work from a shell, not only through the UI
+      # (stuttgart-things/stuttgart-things#5230). Imported by sthings.baseos.dev.
+      #
+      # ONE binary from the akuity/kargo GitHub release, sha256-verified. NOT through
+      # sthings.container.tools / download_install_binary: that role does not verify
+      # what it downloads, and tools is also the runner tool chain, where the CLI
+      # does not belong (see the collection README).
+      #
+      # VERSION = THE KARGO SERVER. kargo_version follows the Kargo chart
+      # (ghcr.io/akuity/kargo-charts/kargo, pinned in stuttgart-things/flux): same
+      # datasource and depName, so Renovate offers the CLI bump for exactly the
+      # chart versions, and renovate.json caps it at the server's minor (1.12).
+      # A Renovate bump changes only kargo_version; without a matching entry in
+      # kargo_checksums the play stops at the assert below, which is what makes
+      # the Molecule run of that PR red until the checksums are added.
+      #
+      # Login is interactive (ZITADEL SSO) and stays out of this play -- no tokens
+      # in config or images:
+      #   kargo login https://kargo.machinery-dev.sthings-vsphere.labul.sva.de --sso
+      #
+      # Usage:
+      #   ansible-playbook -i inventory sthings.container.kargo
+      # =============================================================================
+      - name: Install the Kargo CLI
+        hosts: "{{ target_host | default('all') }}"
+        become: true
+        gather_facts: true
+
+        vars:
+          kargo_version: 1.12.7 # datasource=docker depName=ghcr.io/akuity/kargo-charts/kargo
+          # sha256 of kargo-linux-<arch> per version -- the release has no checksum
+          # file; these are the asset digests GitHub reports for the release:
+          #   gh api repos/akuity/kargo/releases/tags/v<version> \
+          #     --jq '.assets[] | select(.name | startswith("kargo-linux")) | "\(.name) \(.digest)"'
+          kargo_checksums:
+            "1.12.7":
+              amd64: 2fdc6e5005676b67c19735cb5e3bbaf01558adc1aa30b9b3e0e9c024ad164aa7
+              arm64: ea90b92e6648cdfafd8bf36f1f96f2034a21fac247424b6910cd6948bcc2b95f
+          kargo_bin: /usr/local/bin/kargo
+          kargo_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+
+        tasks:
+          - name: Check there is a checksum for this version and architecture
+            ansible.builtin.assert:
+              that: kargo_arch in (kargo_checksums[kargo_version] | default({}))
+              fail_msg: >-
+                no sha256 for kargo {{ kargo_version }} ({{ kargo_arch }}) -- add it to
+                kargo_checksums (see the gh api command above it)
+
+          - name: Installed version
+            ansible.builtin.command: "{{ kargo_bin }} version --client"
+            register: kargo_installed
+            changed_when: false
+            failed_when: false
+            check_mode: false
+
+          - name: Download and install kargo {{ kargo_version }}
+            when: >-
+              kargo_installed.rc != 0 or
+              kargo_installed.stdout is not search('Client Version: v?' ~ (kargo_version | regex_escape) ~ '$', multiline=True)
+            ansible.builtin.get_url:
+              url: "https://github.com/akuity/kargo/releases/download/v{{ kargo_version }}/kargo-linux-{{ kargo_arch }}"
+              dest: "{{ kargo_bin }}"
+              checksum: "sha256:{{ kargo_checksums[kargo_version][kargo_arch] }}"
+              owner: root
+              group: root
+              mode: "0755"
+              force: true
+
+          - name: Check the installed version
+            ansible.builtin.command: "{{ kargo_bin }} version --client"
+            register: kargo_check
+            changed_when: false
+            check_mode: false
+            failed_when: >-
+              kargo_check.rc != 0 or
+              kargo_check.stdout is not search('Client Version: v?' ~ (kargo_version | regex_escape) ~ '$', multiline=True)
