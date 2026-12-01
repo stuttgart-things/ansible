@@ -148,15 +148,16 @@ Profiles are used with `sthings.container.deploy_to_k8s -e profile=<name>`:
 
 Pinned to the version of the Kargo server on machinery-dev (1.12; `kargo_version` follows the Kargo chart, see `renovate.json`). Installed on dev VMs by `sthings.baseos.dev` (stuttgart-things/stuttgart-things#5230).
 
+**Login from the CLI: to follow.** Until then, use the UI (https://kargo.machinery-dev.sthings-vsphere.labul.sva.de).
+
 ```bash
 kargo version --client
-kargo login https://kargo.machinery-dev.sthings-vsphere.labul.sva.de --sso   # ZITADEL, interactive
 kargo verify stage machinery-dev --project kargo-machinery
 kargo get freight --project kargo-machinery
 kargo promote --project kargo-machinery --freight <freight> --stage machinery-dev
 ```
 
-**Not in the runner tool chain** (`sthings.container.tools`, which the create-vm template's `runner_toolchain` installs): no workflow calls the CLI. Promotions are done by the Kargo controller, which commits and opens its own pull requests. And the only login is interactive SSO, so a runner would need a long-lived Kargo token on a host shared by all repos. When a workflow does need a promote step, add `sthings.container.kargo` to the runner plays and give that job a scoped token.
+**Not in the runner tool chain** (`sthings.container.tools`, which the create-vm template's `runner_toolchain` installs): no workflow calls the CLI. Promotions are done by the Kargo controller, which commits and opens its own pull requests. And the planned login is interactive SSO, so a runner would need a long-lived Kargo token on a host shared by all repos. When a workflow does need a promote step, add `sthings.container.kargo` to the runner plays and give that job a scoped token.
 
 ## USAGE
 
