@@ -8,6 +8,11 @@ on:
       - ready_for_review
     paths:
       - 'collections/**'
+      # THE COLLECTIONS MOLECULE INSTALLS (requirements.yaml, molecule/
+      # requirements.yaml) AND THE SCENARIOS THEMSELVES. WITHOUT THEM A RENOVATE
+      # BUMP OF community.general (#1503) RAN NO CHECK AT ALL AND LOOKED GREEN
+      - 'requirements.yaml'
+      - 'molecule/**'
 
 # LEAST PRIVILEGE BY DEFAULT. INDIVIDUAL JOBS WIDEN THIS WHERE THEY MUST
 permissions:
@@ -78,6 +83,18 @@ jobs:
           # collections/ TO A BARE "collections" THAT FELL THROUGH AS ""
           ALL_CHANGED_FOLDERS=$(awk -F/ 'NF>=3 && $1=="collections" {print $1"/"$2}' \
             "${CHANGED_FILES}" | sort -u)
+
+          # FILES OUTSIDE collections/ THAT STILL DECIDE WHAT MOLECULE TESTS: THE
+          # REQUIREMENTS FILES FEED EVERY SCENARIO, molecule/<scenario>/ ONE. THE
+          # SCENARIO'S COLLECTION IS BUILT AND TESTED AS IF IT HAD CHANGED
+          EXTRA_FOLDERS=$( {
+              if grep -qxE 'requirements\.yaml|molecule/requirements\.yaml' "${CHANGED_FILES}"; then
+                printf 'collections/%s\n' baseos container rke
+              fi
+              awk -F/ 'NF>=3 && $1=="molecule" {print "collections/"$2}' "${CHANGED_FILES}"
+            } | grep -xE 'collections/(baseos|container|rke)' || true)
+          ALL_CHANGED_FOLDERS=$(printf '%s\n%s\n' "${ALL_CHANGED_FOLDERS}" "${EXTRA_FOLDERS}" \
+            | sed '/^$/d' | sort -u)
 
           # A COLLECTION THE PR DELETES HAS NOTHING LEFT TO BUILD. ITS
           # collection.yaml IS "removed" IN THE FILES API, SO DROP IT RATHER
