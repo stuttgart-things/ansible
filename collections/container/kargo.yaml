@@ -22,9 +22,9 @@ playbooks:
       # kargo_checksums the play stops at the assert below, which is what makes
       # the Molecule run of that PR red until the checksums are added.
       #
-      # Login is interactive (ZITADEL SSO) and stays out of this play -- no tokens
-      # in config or images:
-      #   kargo login https://kargo.machinery-dev.sthings-vsphere.labul.sva.de --sso
+      # Login stays out of this play -- no tokens in config or images. Login
+      # from the CLI: to follow; until then, use the UI
+      # (https://kargo.machinery-dev.sthings-vsphere.labul.sva.de).
       #
       # Usage:
       #   ansible-playbook -i inventory sthings.container.kargo
