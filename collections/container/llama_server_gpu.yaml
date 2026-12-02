@@ -16,7 +16,9 @@ playbooks:
       #
       #   1. nvidia-smi sees the card (fails early when the driver is missing)
       #   2. the fork's prebuilt CUDA release, unpacked to
-      #      /opt/llama-prism/<release>, /opt/llama-prism/current -> its bin dir
+      #      /opt/llama-prism/<release>, /opt/llama-prism/current -> its bin dir,
+      #      plus the CUDA runtime (cudart, cublas) from NVIDIA's PyPI wheels in
+      #      /opt/llama-prism/cuda-<cuda>; ldd must find every library
       #   3. the GGUF from Hugging Face (file name resolved through the HF API by
       #      suffix unless llama_server_model_file is set)
       #   4. user `llama`, /etc/default/llama-server, systemd unit
@@ -68,6 +70,20 @@ playbooks:
           llama_server_asset: "llama-{{ llama_server_release }}-bin-linux-cuda-{{ llama_server_cuda }}-x64.tar.gz"
           llama_server_download_url: "https://github.com/PrismML-Eng/llama.cpp/releases/download/{{ llama_server_release }}/{{ llama_server_asset }}"
           llama_server_base_dir: /opt/llama-prism
+          # The Linux CUDA tarballs ship no CUDA runtime (libcudart, libcublas;
+          # only Windows gets a cudart asset), and NVIDIA's apt repo has no
+          # 12.x for Ubuntu 26.04. NVIDIA's own PyPI wheels carry the libs:
+          # unpacked to <base_dir>/cuda-<cuda>, independent of Ollama's copy.
+          # Changing llama_server_cuda needs matching wheels here; [] skips
+          # this (runtime already on the library path).
+          llama_server_cuda_runtime_dir: "{{ llama_server_base_dir }}/cuda-{{ llama_server_cuda }}"
+          llama_server_cuda_runtime_wheels:
+            - url: https://files.pythonhosted.org/packages/0d/9b/a997b638fcd068ad6e4d53b8551a7d30fe8b404d6f1804abf1df69838932/nvidia_cuda_runtime_cu12-12.8.90-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+              sha256: adade8dcbd0edf427b7204d480d6066d33902cab2a4707dcfc48a2d0fd44ab90
+              lib: nvidia/cuda_runtime/lib
+            - url: https://files.pythonhosted.org/packages/8f/b0/343560086301700f0009f8155413771e775e6e2af5bb8d73e2b895c08159/nvidia_cublas_cu12-12.8.5.5-py3-none-manylinux_2_27_x86_64.whl
+              sha256: 9dfc0b26e565683cb15b7e273a0757ea4237948291036710a41e42207eba3e0b
+              lib: nvidia/cublas/lib
 
           # --- Model ---
           llama_server_model_repo: prism-ml/Ternary-Bonsai-2.5-27B-GGUF
@@ -202,6 +218,91 @@ playbooks:
             notify: Restart llama-server
             tags: [install]
 
+          - name: unzip for the CUDA runtime wheels
+            ansible.builtin.apt:
+              name: unzip
+              state: present
+            when: llama_server_cuda_runtime_wheels | length > 0
+            tags: [install]
+
+          - name: CUDA runtime directory
+            ansible.builtin.file:
+              path: "{{ llama_server_cuda_runtime_dir }}"
+              state: directory
+              owner: root
+              group: root
+              mode: "0755"
+            when: llama_server_cuda_runtime_wheels | length > 0
+            tags: [install]
+
+          - name: Download the CUDA runtime wheels (cublas ~600 MB, once)
+            ansible.builtin.get_url:
+              url: "{{ item.url }}"
+              dest: "{{ llama_server_cuda_runtime_dir }}/{{ item.url | basename }}"
+              checksum: "sha256:{{ item.sha256 }}"
+              mode: "0644"
+              timeout: 600
+            loop: "{{ llama_server_cuda_runtime_wheels }}"
+            loop_control:
+              label: "{{ item.url | basename }}"
+            register: llama_cuda_wheels
+            tags: [install]
+
+          # one directory per wheel (named after it), so a new wheel version
+          # unpacks next to the old one and an interrupted unpack is redone
+          - name: Wheel directories
+            ansible.builtin.file:
+              path: "{{ llama_server_cuda_runtime_dir }}/{{ item.url | basename | regex_replace('[.]whl$', '') }}"
+              state: directory
+              mode: "0755"
+            loop: "{{ llama_server_cuda_runtime_wheels }}"
+            loop_control:
+              label: "{{ item.url | basename }}"
+            tags: [install]
+
+          - name: Unpack the CUDA runtime libs
+            ansible.builtin.unarchive:
+              src: "{{ llama_server_cuda_runtime_dir }}/{{ item.url | basename }}"
+              dest: "{{ llama_server_cuda_runtime_dir }}/{{ item.url | basename | regex_replace('[.]whl$', '') }}"
+              remote_src: true
+              include: ["{{ item.lib }}/*"]
+              creates: "{{ llama_server_cuda_runtime_dir }}/{{ item.url | basename | regex_replace('[.]whl$', '') }}/{{ item.lib }}"
+            loop: "{{ llama_server_cuda_runtime_wheels }}"
+            loop_control:
+              label: "{{ item.lib }}"
+            notify: Restart llama-server
+            tags: [install]
+
+          - name: Library path for llama-server
+            ansible.builtin.set_fact:
+              llama_ld_library_path: >-
+                {%- set dirs = [llama_server_base_dir ~ '/current'] -%}
+                {%- for w in llama_server_cuda_runtime_wheels -%}
+                {%-   set _ = dirs.append(llama_server_cuda_runtime_dir ~ '/'
+                        ~ (w.url | basename | regex_replace('[.]whl$', '')) ~ '/' ~ w.lib) -%}
+                {%- endfor -%}
+                {{ dirs | join(':') }}
+            tags: [install, service]
+
+          - name: llama-server finds all its libraries
+            ansible.builtin.shell: >-
+              LD_LIBRARY_PATH={{ llama_ld_library_path }}
+              ldd {{ llama_server_base_dir }}/current/llama-server
+              {{ llama_server_base_dir }}/current/libggml-cuda.so 2>/dev/null
+              | grep 'not found' || true
+            register: llama_ldd_missing
+            changed_when: false
+            tags: [install, service]
+
+          - name: No missing libraries
+            ansible.builtin.assert:
+              that: llama_ldd_missing.stdout | length == 0
+              fail_msg: >-
+                llama-server would exit with 127, missing:
+                {{ llama_ldd_missing.stdout_lines | map('trim') | list }}.
+                Check llama_server_cuda_runtime_wheels for CUDA {{ llama_server_cuda }}.
+            tags: [install, service]
+
           # --- 3. Model ------------------------------------------------------------------
           - name: Look up the GGUF file name on Hugging Face
             ansible.builtin.uri:
@@ -230,7 +331,17 @@ playbooks:
               success_msg: "{{ llama_server_model_repo }}/{{ llama_model_file }}"
             tags: [model, service]
 
+          # get_url under async fetches the whole file again just to compare
+          # checksums (12 min for 6 GB); skip it when the file is there
+          - name: Model already on disk
+            ansible.builtin.stat:
+              path: "{{ llama_server_models_dir }}/{{ llama_model_file | basename }}"
+              get_checksum: false
+            register: llama_model_stat
+            tags: [model]
+
           - name: Download the model (~6-8 GB, once)
+            when: not llama_model_stat.stat.exists
             ansible.builtin.get_url:
               url: "https://huggingface.co/{{ llama_server_model_repo }}/resolve/main/{{ llama_model_file }}"
               dest: "{{ llama_server_models_dir }}/{{ llama_model_file | basename }}"
@@ -273,8 +384,11 @@ playbooks:
                 {{ ['--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0']
                    if llama_server_thinking | bool else
                    ['--temp', '0.7', '--top-p', '0.8', '--top-k', '20', '--min-p', '0',
-                    '--reasoning-budget', '0',
-                    '--chat-template-kwargs', '{"enable_thinking":false}'] }}
+                    '--reasoning-budget', '0'] }}
+              # enable_thinking=false goes in LLAMA_ARG_CHAT_TEMPLATE_KWARGS
+              # (/etc/default/llama-server): systemd strips the double quotes
+              # when it splits $LLAMA_SERVER_ARGS, and llama-server then fails
+              # on {enable_thinking:false} (exit 1, JSON parse error)
               llama_args_mtp: >-
                 {{ ['--spec-type', 'draft-mtp', '--spec-draft-n-max', '3', '--spec-draft-p-min', '0.1']
                    if (llama_server_mtp | bool) and (llama_model_file is search('-mtp[.]gguf$')) else [] }}
@@ -285,6 +399,7 @@ playbooks:
               that:
                 - llama_args | select('search', ' ') | list | length == 0
                 - llama_args | select('search', "'") | list | length == 0
+                - llama_args | select('search', '"') | list | length == 0
               fail_msg: "systemd passes LLAMA_SERVER_ARGS split on whitespace: {{ llama_args }}"
             tags: [service]
 
@@ -297,8 +412,12 @@ playbooks:
               content: |
                 # managed by sthings.container.llama_server_gpu
                 # systemd splits $LLAMA_SERVER_ARGS on whitespace and does no
-                # quoting, so no argument may contain a space.
+                # quoting, so no argument may contain a space or a quote;
+                # JSON values go in their own LLAMA_ARG_* variable.
                 LLAMA_SERVER_ARGS='{{ llama_args | join(' ') }}'
+                {% if not (llama_server_thinking | bool) %}
+                LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"enable_thinking":false}
+                {% endif %}
             notify: Restart llama-server
             tags: [service]
 
@@ -317,7 +436,7 @@ playbooks:
 
                 [Service]
                 EnvironmentFile=/etc/default/llama-server
-                Environment=LD_LIBRARY_PATH={{ llama_server_base_dir }}/current
+                Environment=LD_LIBRARY_PATH={{ llama_ld_library_path }}
                 WorkingDirectory={{ llama_server_base_dir }}/current
                 ExecStart={{ llama_server_base_dir }}/current/llama-server $LLAMA_SERVER_ARGS
                 User=llama
@@ -344,14 +463,25 @@ playbooks:
 
           # --- 5. Verify -----------------------------------------------------------------
           - name: Wait until the model is loaded
-            ansible.builtin.uri:
-              url: "http://127.0.0.1:{{ llama_server_port }}/health"
-              status_code: 200
-            register: llama_health
-            until: llama_health.status == 200
-            retries: 60
-            delay: 5
             tags: [verify]
+            block:
+              - name: /health answers 200
+                ansible.builtin.uri:
+                  url: "http://127.0.0.1:{{ llama_server_port }}/health"
+                  status_code: 200
+                register: llama_health
+                until: llama_health.status == 200
+                retries: 60
+                delay: 5
+            rescue:
+              - name: Last llama-server log lines
+                ansible.builtin.command: journalctl -u llama-server --no-pager -n 30 -o cat
+                register: llama_journal
+                changed_when: false
+
+              - name: llama-server did not come up
+                ansible.builtin.fail:
+                  msg: "{{ llama_journal.stdout_lines }}"
 
           - name: Models through the OpenAI-compatible API
             ansible.builtin.uri:
@@ -393,7 +523,9 @@ playbooks:
               that:
                 - llama_server_alias in (llama_models.json.data | map(attribute='id') | list)
                 - llama_chat.json.choices | length > 0
-                - not (llama_server_require_gpu | bool) or ('llama-server' in llama_gpu_apps.stdout)
+                # the fork's path, not just "llama-server": Ollama's runner is
+                # /usr/lib/ollama/llama-server and would match too
+                - not (llama_server_require_gpu | bool) or ((llama_server_base_dir ~ '/') in llama_gpu_apps.stdout)
               fail_msg: >-
                 chat failed or llama-server is not on the GPU. nvidia-smi:
                 {{ llama_gpu_apps.stdout | default('') }}
