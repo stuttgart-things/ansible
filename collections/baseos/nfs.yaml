@@ -7,8 +7,8 @@ playbooks:
       # an nfs-csi StorageClass in Kubernetes.
       #
       # Usage:
-      #   ansible-playbook sthings.baseos.nfs -i inventory
-      #   ansible-playbook sthings.baseos.nfs -i "10.31.102.116," -u sthings --become \
+      #   ansible-playbook sthings.baseos.nfs_server -i inventory
+      #   ansible-playbook sthings.baseos.nfs_server -i "10.31.102.116," -u sthings --become \
       #     -e nfs_export_path=/data/nfs/sthings
       #
       # Then point the flux nfs-csi Kustomization at it:
