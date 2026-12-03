@@ -71,7 +71,7 @@ ansible-galaxy collection install https://github.com/stuttgart-things/ansible/re
 
 | Playbook | Description |
 |----------|-------------|
-| `sthings.baseos.nfs` | NFS server (`nfs-kernel-server`) with one export (`nfs_export_path`, default `/data/nfs/sthings`) for an nfs-csi StorageClass. Clients: `nfs_network`, default the network of the default IPv4 interface. Opens 2049 (+111 with `nfs_v3`) from that network when ufw is active. Fails unless `exportfs` lists the export and a test mount over the server's own address can write a file (`nfs_verify_mount`). See [SETUP NFS SERVER](#usage) |
+| `sthings.baseos.nfs_server` | NFS server (`nfs-kernel-server`) with one export (`nfs_export_path`, default `/data/nfs/sthings`) for an nfs-csi StorageClass. Clients: `nfs_network`, default the network of the default IPv4 interface. Opens 2049 (+111 with `nfs_v3`) from that network when ufw is active. Fails unless `exportfs` lists the export and a test mount over the server's own address can write a file (`nfs_verify_mount`). See [SETUP NFS SERVER](#usage) |
 | `sthings.baseos.longhorn_node` | Prepare a Kubernetes node for Longhorn: install `open-iscsi`, load `iscsi_tcp` now and at boot (`/etc/modules-load.d/longhorn.conf`), enable and start `iscsid`, blacklist `sd` devices in `multipath.conf` when multipathd is present (`longhorn_multipath_blacklist`, default `true`), optionally install `nfs-common` for RWX volumes (`longhorn_nfs_client`, default `false`) |
 | `sthings.baseos.containerd_apparmor` | containerd's default AppArmor profile `cri-containerd.apparmor.d` (template of the node's containerd, detected: k3s-io v2.2.x for RKE2 v1.35, v2.3.4 for k3s v1.36) plus the two stacked-peer rules of containerd#14487, written to `/etc/apparmor.d/` and loaded with `apparmor_parser -r`. Workaround for Ubuntu kernels >= 7.0.0-42 (LP #2172640): with `kernel.apparmor_restrict_unprivileged_unconfined=1` containers run as `cri-containerd.apparmor.d//&unconfined` and can no longer signal their own processes (PostgreSQL: "could not signal for checkpoint"). apparmor.service loads the file at boot before containerd, which then keeps it. `-e containerd_apparmor_state=absent` reloads containerd's original profile and removes the file. See [CONTAINERD APPARMOR](#usage) |
 | `sthings.baseos.pdns` | Create PowerDNS A records using Vault for API token |
@@ -755,10 +755,10 @@ As a ClusterStack base-OS step: add `sthings.baseos.time_sync` to `baseos.extraP
 
 ```bash
 # Export /data/nfs/sthings to the server's own network (from its default IPv4 interface)
-ansible-playbook sthings.baseos.nfs -i "10.31.102.116," -u sthings --become -vv
+ansible-playbook sthings.baseos.nfs_server -i "10.31.102.116," -u sthings --become -vv
 
 # Other path / client network
-ansible-playbook sthings.baseos.nfs -i inventory \
+ansible-playbook sthings.baseos.nfs_server -i inventory \
   -e nfs_export_path=/data/nfs/k10 -e nfs_network=10.31.102.0/24 -vv
 ```
 
