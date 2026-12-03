@@ -3,27 +3,60 @@ playbooks:
   - name: nfs_server
     play: |
       ---
-      # Ansible playbook to set up an NFS server on
-      # for use with nfs-csi StorageClass in Kubernetes
+      # NFS server (nfs-kernel-server) with one export, e.g. as the backend of
+      # an nfs-csi StorageClass in Kubernetes.
       #
       # Usage:
-      #   ansible-playbook setup-nfs-server.yaml -i inventory
-      #   ansible-playbook setup-nfs-server.yaml -i "10.31.103.23," -u sthings --become
+      #   ansible-playbook sthings.baseos.nfs -i inventory
+      #   ansible-playbook sthings.baseos.nfs -i "10.31.102.116," -u sthings --become \
+      #     -e nfs_export_path=/data/nfs/sthings
       #
-      # After running, add an nfs-csi Kustomization to infra.yaml with e.g.:
-      #   NFS_SERVER_FQDN: 10.31.103.23
+      # Then point the flux nfs-csi Kustomization at it:
+      #   NFS_SERVER_FQDN: 10.31.102.116
       #   NFS_SHARE_PATH: /data/nfs/sthings
+      #
+      # WHO MAY MOUNT. nfs_network defaults to the network of the host's
+      # default IPv4 interface (e.g. 10.31.102.0/24). Set it for anything
+      # else (a single client: 10.31.102.116/32).
+      #
+      # no_root_squash is on by default: csi-driver-nfs creates and chowns the
+      # per-volume directories as root. Only export to networks you trust.
+      #
+      # UFW. When ufw is active the play allows 2049/tcp (NFSv4) and, with
+      # nfs_v3 (default true), 111 (rpcbind) from nfs_network. NFSv3's mountd
+      # and statd use dynamic ports; behind ufw use NFSv4 (nfs4-csi).
+      #
+      # CHECK. At the end the play fails unless exportfs lists the export,
+      # and (nfs_verify_mount, default true) mounts it once (NFSv4, nfs_verify_version) on
+      # the server itself via its own address (nfs_verify_address, default
+      # the default IPv4 address -- 127.0.0.1 is outside nfs_network and
+      # gets "access denied"), writes and removes a file. If nfs_network
+      # does not include the server, set nfs_verify_mount: false.
 
       - name: Setup NFS server
-        hosts: all
+        hosts: "{{ target_host | default('all') }}"
         become: true
 
         vars:
           nfs_export_path: /data/nfs/sthings
-          nfs_export_network: "{{ nfs_network }}"  #e.g. 10.31.103.0/24
+          nfs_network: "{{ ansible_default_ipv4.network }}/{{ ansible_default_ipv4.prefix }}"
           nfs_export_options: "rw,sync,no_subtree_check,no_root_squash"
+          nfs_export_network: "{{ nfs_network }}"   # old name, still honoured
+          nfs_v3: true
+          nfs_ufw_allow: true
+          nfs_verify_mount: true
+          nfs_verify_address: "{{ ansible_default_ipv4.address }}"   # must be inside nfs_network
+          nfs_verify_version: "4"     # "3" where the server's / is not exportable (containers)
 
         tasks:
+          - name: Check the client network
+            ansible.builtin.assert:
+              that:
+                - nfs_export_network is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$|^\*$|^[A-Za-z0-9*.-]+$')
+              fail_msg: >-
+                nfs_network '{{ nfs_export_network }}' does not look like a network,
+                host or '*' (e.g. 10.31.102.0/24): set -e nfs_network=...
+
           - name: Install NFS server packages
             ansible.builtin.apt:
               name:
@@ -31,6 +64,7 @@ playbooks:
                 - nfs-common
               state: present
               update_cache: true
+              cache_valid_time: 3600
 
           - name: Create NFS export directory
             ansible.builtin.file:
@@ -45,6 +79,8 @@ playbooks:
               path: /etc/exports
               line: "{{ nfs_export_path }} {{ nfs_export_network }}({{ nfs_export_options }})"
               regexp: "^{{ nfs_export_path | regex_escape }}\\s"
+              create: true
+              mode: "0644"
               state: present
             notify: Reload NFS exports
 
@@ -59,7 +95,78 @@ playbooks:
               name: rpc-statd
               state: started
               enabled: true
+            when: nfs_v3 | bool
+
+          - name: Check whether ufw is active
+            ansible.builtin.command: ufw status
+            register: nfs_ufw_status
+            changed_when: false
+            failed_when: false
+            when: nfs_ufw_allow | bool
+
+          - name: Allow NFS through ufw
+            community.general.ufw:
+              rule: allow
+              from_ip: "{{ nfs_export_network }}"
+              port: "{{ item }}"
+              comment: nfs
+            loop: "{{ ['2049'] + (['111'] if nfs_v3 | bool else []) }}"
+            when:
+              - nfs_ufw_allow | bool
+              - nfs_ufw_status.stdout is defined
+              - "'Status: active' in nfs_ufw_status.stdout"
+
+          - name: Apply pending export changes
+            ansible.builtin.meta: flush_handlers
+
+          - name: Read active exports
+            ansible.builtin.command: exportfs -v
+            register: nfs_exportfs
+            changed_when: false
+
+          - name: Check the export is active
+            ansible.builtin.assert:
+              that:
+                - nfs_exportfs.stdout is search('(?m)^' ~ (nfs_export_path | regex_escape) ~ '\\s')
+              fail_msg: "{{ nfs_export_path }} is not exported:\n{{ nfs_exportfs.stdout }}"
+              quiet: true
+
+          - name: Mount the export and write a file
+            when: nfs_verify_mount | bool
+            block:
+              - name: Create a temporary mount point
+                ansible.builtin.tempfile:
+                  state: directory
+                  suffix: nfs-check
+                register: nfs_check_dir
+                changed_when: false
+
+              - name: Mount, write, read, remove, unmount
+                ansible.builtin.shell: |
+                  set -eu
+                  mount -t nfs -o vers={{ nfs_verify_version }},soft,timeo=50,retrans=2 {{ nfs_verify_address }}:{{ nfs_export_path }} {{ nfs_check_dir.path }}
+                  trap 'umount {{ nfs_check_dir.path }}' EXIT
+                  f={{ nfs_check_dir.path }}/.ansible-nfs-check
+                  echo ok > "$f"
+                  test "$(cat "$f")" = ok
+                  rm -f "$f"
+                args:
+                  executable: /bin/bash
+                changed_when: false
+
+            always:
+              - name: Remove the temporary mount point
+                ansible.builtin.file:
+                  path: "{{ nfs_check_dir.path }}"
+                  state: absent
+                changed_when: false
+                when: nfs_check_dir.path is defined
+
+          - name: Show the export
+            ansible.builtin.debug:
+              msg: "{{ inventory_hostname }}:{{ nfs_export_path }} -> {{ nfs_export_network }}({{ nfs_export_options }})"
 
         handlers:
           - name: Reload NFS exports
             ansible.builtin.command: exportfs -ra
+            changed_when: true
