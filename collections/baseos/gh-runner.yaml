@@ -60,6 +60,16 @@ playbooks:
           # (job-started hook). Nothing may rely on a login provisioned on the
           # host: a job that needs a registry logs in itself.
           runner_docker_isolation: true
+          # Docker housekeeping timer. Every Dagger engine starts with an
+          # anonymous /var/lib/dagger volume; when a newer client replaces an
+          # older engine container the volume stays behind. On
+          # dagger-gh-runner-labul 23 such volumes held 72 GB and /var reached
+          # 83 %. The timer prunes unused anonymous volumes and unused images
+          # created more than runner_docker_prune_image_age ago. Volumes and
+          # images of existing containers are never touched.
+          runner_docker_prune: true
+          runner_docker_prune_schedule: weekly
+          runner_docker_prune_image_age: 168h
 
         pre_tasks:
           - name: Include vars
@@ -363,6 +373,65 @@ playbooks:
             when: runner_docker_isolation | bool
             notify: Restart runner instances
 
+          - name: Write docker prune service
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/runner-docker-prune.service
+              owner: root
+              group: root
+              mode: '0644'
+              content: |
+                # Managed by sthings.baseos.gh_runner (runner_docker_prune)
+                [Unit]
+                Description=Prune unused Docker volumes and images on the runner host
+                After=docker.service
+                Requires=docker.service
+
+                [Service]
+                Type=oneshot
+                # Unused anonymous volumes only (Docker >= 23): left-over
+                # /var/lib/dagger volumes of replaced engine containers.
+                ExecStart=/usr/bin/docker volume prune --force
+                ExecStart=/usr/bin/docker image prune --all --force --filter until={{ runner_docker_prune_image_age }}
+            when: runner_docker_prune | bool
+            register: _prune_service
+
+          - name: Write docker prune timer
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/runner-docker-prune.timer
+              owner: root
+              group: root
+              mode: '0644'
+              content: |
+                # Managed by sthings.baseos.gh_runner (runner_docker_prune)
+                [Unit]
+                Description=Prune unused Docker volumes and images ({{ runner_docker_prune_schedule }})
+
+                [Timer]
+                OnCalendar={{ runner_docker_prune_schedule }}
+                RandomizedDelaySec=1h
+                Persistent=true
+
+                [Install]
+                WantedBy=timers.target
+            when: runner_docker_prune | bool
+            register: _prune_timer
+
+          - name: Enable docker prune timer
+            ansible.builtin.systemd_service:
+              name: runner-docker-prune.timer
+              enabled: true
+              state: started
+              daemon_reload: "{{ _prune_service is changed or _prune_timer is changed }}"
+            when: runner_docker_prune | bool
+
+          - name: Disable docker prune timer
+            ansible.builtin.systemd_service:
+              name: runner-docker-prune.timer
+              enabled: false
+              state: stopped
+            when: not (runner_docker_prune | bool)
+            failed_when: false
+
           - name: Install runner instances as systemd services
             ansible.builtin.command: ./svc.sh install {{ runner_user }}
             args:
@@ -439,6 +508,12 @@ vars:
       # Own DOCKER_CONFIG per runner, emptied before every job (ansible#1446):
       # no job inherits another job's (expired) registry logins.
       runner_docker_isolation: true
+
+      # Weekly timer: prune unused anonymous volumes (left-over Dagger engine
+      # state) and unused images created more than runner_docker_prune_image_age ago.
+      runner_docker_prune: true
+      runner_docker_prune_schedule: weekly
+      runner_docker_prune_image_age: 168h
 
       # Runner settings
       runner_version: "2.338.2" # datasource=github-releases depName=actions/runner
