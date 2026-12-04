@@ -502,6 +502,9 @@ ansible-playbook sthings.baseos.gh_runner -vv \
 | `runner_force_reconfigure` | `false` | Unregister + re-register existing runners (needed when changing labels, group, name, or scope after first deploy) |
 | `runner_workspace_hook` | `true` | Job-started hook chowns each runner's `_work` back to the runner user (root `container:` jobs leave root-owned files) |
 | `runner_docker_isolation` | `true` | Each runner gets its own `DOCKER_CONFIG` (`<home>/.docker-<instance>`, set in its `.env`), and the job-started hook empties its `config.json` before every job. No job inherits another job's registry logins -- an expired `GITHUB_TOKEN` there makes ghcr answer `403` even for public packages (#1446). A job that needs a registry logs in itself; nothing may rely on a login provisioned on the host. |
+| `runner_docker_prune` | `true` | systemd timer `runner-docker-prune.timer`: `docker volume prune` (unused anonymous volumes -- every Dagger engine leaves its `/var/lib/dagger` volume behind when a newer client replaces it; 72 GB on dagger-gh-runner-labul) and `docker image prune --all` for images no container uses that were created more than `runner_docker_prune_image_age` ago (`until=` is the image creation time, not last use: an engine image that is idle at prune time is re-pulled by the next job). Running containers, their volumes and images are never touched. `false` stops and disables the timer. |
+| `runner_docker_prune_schedule` | `weekly` | `OnCalendar=` of the prune timer (plus up to 1 h random delay). |
+| `runner_docker_prune_image_age` | `168h` | `until=` filter for the image prune (image creation time). |
 
 Changing `runner_docker_isolation` or `runner_workspace_hook` rewrites the runners' `.env` and restarts them, which cancels a job in flight -- roll out when the runners are idle.
 
