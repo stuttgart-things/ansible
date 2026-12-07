@@ -19,13 +19,12 @@ requirements: |
   roles:
     - src: https://github.com/stuttgart-things/deploy-configure-rke.git
       scm: git
-      # 2026.12.07 -- k3s: k3s_kube_apiserver_args and k3s_authentication_config
-      # / _src (OIDC via ZITADEL), issuer + version check, like rke2
-      # (deploy-configure-rke#59, #62, stuttgart-things/harvester#841). Empty
-      # vars render k3s-config.yaml unchanged.
-      # Before: 2026.11.29 -- join token no longer in -v/--diff output (#60),
-      # optional etcd snapshots to S3 (#61).
-      version: 2026.12.07
+      # 2026.12.07-1 -- k3s: restart after a changed k3s-config.yaml or
+      # registries.yaml on an existing install; the install script skips it
+      # ("No change detected"). k3s_restart_on_config_change (default true),
+      # waits for /readyz (deploy-configure-rke#63, #64).
+      # Before: 2026.12.07 -- k3s authentication config (OIDC) like rke2 (#62).
+      version: 2026.12.07-1
     - src: https://github.com/stuttgart-things/configure-rke-node.git
       scm: git
       # 2026.11.19 -- inotify limits persisted in /etc/sysctl.d/90-inotify.conf
