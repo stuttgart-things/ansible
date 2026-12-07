@@ -19,12 +19,13 @@ requirements: |
   roles:
     - src: https://github.com/stuttgart-things/deploy-configure-rke.git
       scm: git
-      # 2026.11.29 -- join token no longer in -v/--diff output (no_log,
-      # rke_no_log_secrets), config.yaml 0600 without a restart
-      # (deploy-configure-rke#60, stuttgart-things#5120); optional etcd
-      # snapshots to S3 via rke2_etcd_s3_config_secret (#61, stuttgart-things#5121).
-      # Before: 2026.11.24 -- authentication config from a file + issuer check (#56).
-      version: 2026.11.29
+      # 2026.12.07 -- k3s: k3s_kube_apiserver_args and k3s_authentication_config
+      # / _src (OIDC via ZITADEL), issuer + version check, like rke2
+      # (deploy-configure-rke#59, #62, stuttgart-things/harvester#841). Empty
+      # vars render k3s-config.yaml unchanged.
+      # Before: 2026.11.29 -- join token no longer in -v/--diff output (#60),
+      # optional etcd snapshots to S3 (#61).
+      version: 2026.12.07
     - src: https://github.com/stuttgart-things/configure-rke-node.git
       scm: git
       # 2026.11.19 -- inotify limits persisted in /etc/sysctl.d/90-inotify.conf
