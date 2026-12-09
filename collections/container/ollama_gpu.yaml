@@ -17,7 +17,8 @@ playbooks:
       #   1. the GPU is on the PCI bus (fails early when passthrough is missing)
       #   2. NVIDIA driver, open kernel modules (RTX 50xx / Blackwell need them,
       #      driver >= 570)
-      #   3. reboot, only when the driver was installed or changed
+      #   3. reboot, only when the driver was installed or changed; the driver
+      #      packages are kept out of unattended-upgrades (see below)
       #   4. nvidia-smi sees the card
       #   5. Ollama release unpacked to /usr, user `ollama`, systemd unit with
       #      the server settings in /etc/default/ollama
@@ -41,6 +42,17 @@ playbooks:
       #   OLLAMA_MAX_LOADED_MODELS=2  chat and embedding model side by side.
       #   OLLAMA_NUM_PARALLEL    parallel requests per model; each slot costs KV
       #                          cache (VRAM) for the full context.
+      #   nvidia_block_unattended  unattended-upgrades updated the driver
+      #                          (580.178 -> 580.196) under the running kernel
+      #                          module (ollama-gpu, harvester lab, 2026-12-09):
+      #                          nvidia-smi said "Driver/library version
+      #                          mismatch", the restarted Ollama/llama-server
+      #                          fell back to the CPU without an error (~7 tok/s
+      #                          instead of ~70). Driver updates are a planned
+      #                          step instead: `apt upgrade` by hand, then
+      #                          reboot (or stop the GPU services and reload the
+      #                          nvidia modules). Security updates of everything
+      #                          else keep coming.
       #
       # Usage:
       #   ansible-playbook -i inventory.ini sthings.container.ollama_gpu
@@ -70,6 +82,10 @@ playbooks:
           nvidia_driver_package: "nvidia-driver-{{ nvidia_driver_version }}-server-open"
           nvidia_utils_package: "nvidia-utils-{{ nvidia_driver_version }}-server"
           nvidia_allow_reboot: true
+          # Keep the driver packages out of unattended-upgrades (see header).
+          # false removes the blacklist file again.
+          nvidia_block_unattended: true
+          nvidia_unattended_blacklist_file: /etc/apt/apt.conf.d/51nvidia-no-unattended-upgrades
 
           # --- Ollama ---
           ollama_version: "0.40.10"
@@ -148,6 +164,36 @@ playbooks:
               install_recommends: false
             register: ollama_driver
             when: ollama_require_gpu | bool
+            tags: [driver]
+
+          - name: Keep the NVIDIA driver out of unattended-upgrades
+            ansible.builtin.copy:
+              dest: "{{ nvidia_unattended_blacklist_file }}"
+              owner: root
+              group: root
+              mode: "0644"
+              content: |
+                // Managed by sthings.container.ollama_gpu (nvidia_block_unattended).
+                // A driver update under the loaded kernel module breaks NVML/CUDA
+                // until reboot and the GPU services silently run on the CPU.
+                // Update the driver by hand, then reboot. Entries are regexes
+                // matched against the package name.
+                Unattended-Upgrade::Package-Blacklist {
+                    "^nvidia-";
+                    "^libnvidia-";
+                    "^linux-(modules|objects|signatures)-nvidia-";
+                    "^xserver-xorg-video-nvidia-";
+                };
+            when:
+              - ollama_require_gpu | bool
+              - nvidia_block_unattended | bool
+            tags: [driver]
+
+          - name: Allow unattended NVIDIA driver updates again
+            ansible.builtin.file:
+              path: "{{ nvidia_unattended_blacklist_file }}"
+              state: absent
+            when: not (nvidia_block_unattended | bool)
             tags: [driver]
 
           - name: Reboot into the new driver
