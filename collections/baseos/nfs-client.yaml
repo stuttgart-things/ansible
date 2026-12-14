@@ -1,0 +1,43 @@
+---
+playbooks:
+  - name: nfs_client
+    play: |
+      ---
+      # Prepare a Kubernetes node as an NFS client (csi-driver-nfs).
+      #
+      # WHY THIS IS NEEDED. csi-driver-nfs mounts on the node itself, so the
+      # node needs mount.nfs (nfs-common). Our Ubuntu templates do not ship it.
+      # For NFSv3 shares (the LabUL NFS server 10.31.101.26 speaks v3 only)
+      # every mount without "nolock" also needs rpc-statd for remote locking;
+      # without it the PVC stays Pending with
+      #   "mount.nfs: rpc.statd is not running but is required for remote
+      #    locking. Either use '-o nolock' to keep locks local, or start statd."
+      # (seen on apps-dev, platform-engineering-showcase#97 scenario 3).
+      # rke2 nodes like oidc-test1 had nfs-common already and worked.
+      #
+      # Usage (as a baseos stage of a ClusterStack, or by hand):
+      #   ansible-playbook sthings.baseos.nfs_client -i "10.31.102.115," -u sthings --become
+      #
+      # Idempotent: a second run changes nothing.
+
+      - name: Prepare node as NFS client
+        hosts: all
+        become: true
+
+        vars:
+          nfs_client_statd: true
+
+        tasks:
+          - name: Install the NFS client
+            ansible.builtin.apt:
+              name: nfs-common
+              state: present
+              update_cache: true
+              cache_valid_time: 3600
+
+          - name: Enable and start rpc-statd (NFSv3 locking)
+            ansible.builtin.systemd:
+              name: rpc-statd
+              state: started
+              enabled: true
+            when: nfs_client_statd | bool
