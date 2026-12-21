@@ -140,7 +140,7 @@ vars:
       # actionlint + shellcheck: the sthings-dev Claude Code plugin's PostToolUse
       # hook lints workflows and shell scripts with them (a missing one is skipped).
       actionlint_version: 1.7.12 # datasource=github-tags depName=rhysd/actionlint
-      shellcheck_version: 0.11.0 # datasource=github-tags depName=koalaman/shellcheck
+      shellcheck_version: 0.12.0 # datasource=github-tags depName=koalaman/shellcheck
 
       bin:
         actionlint:
