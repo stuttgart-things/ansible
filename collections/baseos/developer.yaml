@@ -1319,8 +1319,12 @@ playbooks:
       # take precedence: as a SET -- if DOTFILES_VAULT_ADDR is non-empty all three
       # come from DOTFILES_*, otherwise all three from VAULT_*; never a mix of two
       # Vaults' credentials. The entry holds
-      #   sops_age_key  -> ~/.config/sops/age/keys.txt, where sops finds it itself
-      #   deploy_key    -> read-only deploy key of the dotfiles repo
+      #   sops_age_key        -> ~/.config/sops/age/keys.txt, where sops finds it itself
+      #   sops_age_key_labul  -> optional, appended to keys.txt: the LabUL lab key
+      #                          (age17ftjnn87…), decrypts secrets/labul/** in the
+      #                          fleet repo; the dotfiles export every line as
+      #                          SOPS_AGE_KEY. Absent -> keys.txt holds one key, as before
+      #   deploy_key          -> read-only deploy key of the dotfiles repo
       - name: Install chezmoi
         ansible.builtin.import_playbook: sthings.baseos.chezmoi
 
@@ -1359,6 +1363,9 @@ playbooks:
             ansible.builtin.set_fact:
               dotfiles_sops_age_key: "{{ lookup('community.hashi_vault.hashi_vault', 'secret=' ~ dotfiles_vault_secret ~ ':sops_age_key validate_certs=false auth_method=approle role_id=' ~ vault_approle_id ~ ' secret_id=' ~ vault_approle_secret ~ ' url=' ~ vault_url) }}"
               dotfiles_deploy_key: "{{ lookup('community.hashi_vault.hashi_vault', 'secret=' ~ dotfiles_vault_secret ~ ':deploy_key validate_certs=false auth_method=approle role_id=' ~ vault_approle_id ~ ' secret_id=' ~ vault_approle_secret ~ ' url=' ~ vault_url) }}"
+              # Optional: a missing field is no error (errors='ignore' -> ''), so an
+              # entry without a lab key still provisions the project key alone.
+              dotfiles_sops_age_key_labul: "{{ lookup('community.hashi_vault.hashi_vault', 'secret=' ~ dotfiles_vault_secret ~ ':sops_age_key_labul validate_certs=false auth_method=approle role_id=' ~ vault_approle_id ~ ' secret_id=' ~ vault_approle_secret ~ ' url=' ~ vault_url, errors='ignore') | default('', true) }}"
             delegate_to: localhost
             become: false
             no_log: true
@@ -1394,10 +1401,17 @@ playbooks:
               - "{{ developer_user_dir }}/.config/sops/age"
               - "{{ developer_user_dir }}/.ssh"
 
-          - name: Write the age identity
+          # Line 1 stays the project key: older dotfiles exported only the first
+          # line as SOPS_AGE_KEY.
+          - name: Write the age identities
             ansible.builtin.copy:
               dest: "{{ developer_user_dir }}/.config/sops/age/keys.txt"
-              content: "{{ dotfiles_sops_age_key | trim }}\n"
+              content: |
+                {{ dotfiles_sops_age_key | trim }}
+                {% if dotfiles_sops_age_key_labul | trim | length > 0 %}
+                # LabUL lab key: secrets/labul/** (fleet repo .sops.yaml)
+                {{ dotfiles_sops_age_key_labul | trim }}
+                {% endif %}
               owner: "{{ developer }}"
               group: "{{ developer }}"
               mode: "0600"
