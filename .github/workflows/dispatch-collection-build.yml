@@ -38,7 +38,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: stuttgart-things/github-workflow-templates/.github/workflows/call-ansible-collection.yaml@0377540181b497ad69be7b40ace81e0cb987603e # main
+    uses: stuttgart-things/github-workflow-templates/.github/workflows/call-ansible-collection.yaml@27ec1fc04fac8e0e7fcc1c57094575fa1ca34eec # main
     with:
       runs-on: ubuntu-latest
       environment-name: k8s
