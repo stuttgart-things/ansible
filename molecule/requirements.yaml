@@ -27,4 +27,4 @@ collections:
   - name: community.vmware
     version: 7.0.0
   - name: kubernetes.core
-    version: 6.6.0
+    version: 6.6.1
