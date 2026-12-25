@@ -85,7 +85,7 @@ vars:
     file: |
       ---
       cilium_version: 0.20.3 # datasource=github-tags depName=cilium/cilium-cli
-      helm_version: 4.3.2 # datasource=github-tags depName=helm/helm
+      helm_version: 4.3.3 # datasource=github-tags depName=helm/helm
       k9s_version: 0.51.0 # datasource=github-tags depName=derailed/k9s
 
       kube_proxy_replacement: true
