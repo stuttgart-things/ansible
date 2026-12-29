@@ -1,0 +1,583 @@
+---
+playbooks:
+  - name: code_server
+    play: |
+      ---
+      # VS Code in the browser on a VM, behind an OIDC login (ZITADEL):
+      # https://code.<vm>.<domain>. The same pair as the micro-VMs have
+      # (crossplane-configurations machinery/micro-vm): code-server without a
+      # login of its own, oauth2-proxy in front, one user allowed by login name.
+      #
+      # Usage:
+      #   ansible-playbook sthings.baseos.code_server -i inventory \
+      #     -e code_server_domain=sthings-vsphere.labul.sva.de \
+      #     -e code_server_oidc_issuer=https://<zitadel-host> \
+      #     -e '{"code_server_allowed_users": ["<login name>"]}' \
+      #     -e code_server_vault_oidc_secret=<mount>/data/<path> \
+      #     -e code_server_vault_pki_role=<role>
+      #   Remove it again: -e code_server_state=absent (keeps the user's files)
+      #
+      # NEEDED BEFORE THE FIRST RUN
+      #   * DNS: code.<vm>.<domain> -> the VM (sthings.baseos.pdns writes the
+      #     wildcard *.<vm>.<domain>)
+      #   * an OIDC client of this VM's own, redirect URI
+      #     https://code.<vm>.<domain>/oauth2/callback (ZITADEL compares it
+      #     exactly). client_id + client_secret from Vault KV v2
+      #     (code_server_vault_oidc_secret) or with -e
+      #   * a certificate: issued from Vault PKI (code_server_vault_pki_role) or
+      #     files on the VM (code_server_tls_cert_file / _key_file)
+      #   Vault: VAULT_ADDR / VAULT_ROLE_ID / VAULT_SECRET_ID in the env.
+      #
+      # WHO LOGS IN HAS A SHELL as code_server_user, with that user's sudo and
+      # groups. So: one client per VM (root on the VM can read its secret) and
+      # an explicit list of users, no default.
+      #
+      # CODE-SERVER LISTENS ON A UNIX SOCKET, NOT ON 127.0.0.1. It has no login,
+      # so on a TCP port every local process would get the shell -- on an sbx
+      # host possibly an agent, if a sandbox policy lets it reach the host. The
+      # socket's directory is open to the user and the proxy only.
+      #
+      # THE CERTIFICATE DOES NOT RENEW ITSELF. A run renews it when less than
+      # code_server_cert_renew_days are left: schedule the play or re-run it.
+
+      - name: VS Code in the browser behind an OIDC login
+        hosts: "{{ target_host | default('all') }}"
+        become: true
+        gather_facts: true
+
+        vars:
+          code_server_state: present   # present | absent
+          code_server_version: 4.151.0 # datasource=github-releases depName=coder/code-server
+          # sha256 of the .deb files -- bump together with the version
+          code_server_checksums:
+            amd64: e1b6f213383e0c5021ee5652a68769b99879fbdcc01cc0eac01a16967143be01
+            arm64: a7bfacea27dd6540399102df2f4e82197090e933081212d1187b170a809466f2
+          code_server_proxy_version: 7.15.6 # datasource=github-releases depName=oauth2-proxy/oauth2-proxy
+          # sha256 of oauth2-proxy-v<version>.linux-<arch>.tar.gz
+          code_server_proxy_checksums:
+            amd64: 91b3e86d9c2de679a516e6696704e3fd1acf67e8b8f7be77b618f086f72fb1f0
+            arm64: 3593e50daa517eaa8f8d0966b95786a61a4cdf491694dc9091b8cd32daa85d56
+
+          code_server_user: sthings
+          code_server_folder: "/home/{{ code_server_user }}"
+          code_server_domain: ''
+          code_server_hostname: "code.{{ vm_hostname | default(ansible_facts['hostname']) }}.{{ code_server_domain }}"
+
+          code_server_oidc_issuer: ''
+          code_server_allowed_users: []   # login names, compared with the claim below
+          code_server_oidc_claim: preferred_username
+          code_server_vault_oidc_secret: ''   # KV v2 path, keys client_id + client_secret
+          code_server_oidc_client_id: ''
+          code_server_oidc_client_secret: ''
+          # logged in again after this time
+          code_server_session_expire: 12h
+
+          code_server_vault_pki_role: ''
+          code_server_vault_pki_mount: pki
+          code_server_cert_ttl: 2160h
+          code_server_cert_renew_days: 30
+          code_server_vault_validate_certs: true
+          # instead of Vault PKI: files that are already on the VM
+          code_server_tls_cert_file: ''
+          code_server_tls_key_file: ''
+
+          code_server_ufw_from: any       # e.g. 10.31.0.0/16
+
+          vault_url: "{{ lookup('env', 'VAULT_ADDR') }}"
+          vault_approle_id: "{{ lookup('env', 'VAULT_ROLE_ID') }}"
+          vault_approle_secret: "{{ lookup('env', 'VAULT_SECRET_ID') }}"
+
+          code_server_arch: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
+          code_server_etc: /etc/code-server-proxy
+          code_server_proxy_user: code-server-proxy
+          code_server_socket: /run/code-server/code-server.sock
+          code_server_issue_cert: "{{ code_server_tls_cert_file | length == 0 }}"
+          code_server_from_vault: >-
+            {{ (code_server_vault_oidc_secret | length > 0) or (code_server_issue_cert | bool) }}
+
+        tasks:
+          - name: Remove code-server and its login proxy
+            when: code_server_state == 'absent'
+            block:
+              - name: Find the units
+                ansible.builtin.stat:
+                  path: "/etc/systemd/system/{{ item }}.service"
+                loop: [code-server-proxy, code-server-vm]
+                register: code_server_units
+
+              - name: Stop and disable the units
+                ansible.builtin.systemd:
+                  name: "{{ item.item }}"
+                  state: stopped
+                  enabled: false
+                loop: "{{ code_server_units.results | selectattr('stat.exists') | list }}"
+                loop_control:
+                  label: "{{ item.item }}"
+
+              - name: Remove units, configuration and secrets
+                ansible.builtin.file:
+                  path: "{{ item }}"
+                  state: absent
+                loop:
+                  - /etc/systemd/system/code-server-proxy.service
+                  - /etc/systemd/system/code-server-vm.service
+                  - /etc/tmpfiles.d/code-server.conf
+                  - "{{ code_server_etc }}"
+                  - /run/code-server
+                  - /usr/local/bin/code-server-proxy
+
+              - name: Remove the package
+                ansible.builtin.apt:
+                  name: code-server
+                  state: absent
+
+              - name: Forget the removed units
+                ansible.builtin.systemd:
+                  daemon_reload: true
+
+              - name: Done, nothing else to do on this host
+                ansible.builtin.meta: end_host
+
+          - name: Check the input
+            ansible.builtin.assert:
+              that:
+                - code_server_state == 'present'
+                - ansible_facts['os_family'] == 'Debian'
+                - code_server_arch in code_server_checksums
+                - code_server_domain | length > 0 or not code_server_hostname.endswith('.')
+                - code_server_oidc_issuer is match('https://')
+                - code_server_allowed_users | length > 0
+                - code_server_vault_oidc_secret | length > 0 or (code_server_oidc_client_id | length > 0 and code_server_oidc_client_secret | length > 0)
+                - (code_server_tls_cert_file | length > 0) == (code_server_tls_key_file | length > 0)
+                - code_server_tls_cert_file | length > 0 or code_server_vault_pki_role | length > 0
+                - not (code_server_from_vault | bool) or (vault_url | length > 0 and vault_approle_id | length > 0 and vault_approle_secret | length > 0)
+              fail_msg: >-
+                Needed: Debian/Ubuntu; code_server_domain (or code_server_hostname);
+                code_server_oidc_issuer (https://...); code_server_allowed_users;
+                an OIDC client (code_server_vault_oidc_secret, or
+                code_server_oidc_client_id + _secret); a certificate
+                (code_server_vault_pki_role, or code_server_tls_cert_file +
+                _key_file); with Vault also VAULT_ADDR, VAULT_ROLE_ID, VAULT_SECRET_ID.
+              quiet: true
+
+          - name: Check that the user exists
+            ansible.builtin.getent:
+              database: passwd
+              key: "{{ code_server_user }}"
+
+          # --- programs -------------------------------------------------------
+          - name: Installed versions
+            ansible.builtin.shell: |
+              dpkg-query -W -f='${Version}' code-server 2>/dev/null
+              echo
+              /usr/local/bin/code-server-proxy --version 2>/dev/null
+            args:
+              executable: /bin/bash
+            register: code_server_installed
+            changed_when: false
+            failed_when: false
+            check_mode: false
+
+          - name: Install code-server {{ code_server_version }}
+            when: code_server_installed.stdout_lines[0] | default('') != code_server_version
+            notify: Restart code-server
+            block:
+              - name: Download the package (checksum verified)
+                ansible.builtin.get_url:
+                  url: "https://github.com/coder/code-server/releases/download/v{{ code_server_version }}/code-server_{{ code_server_version }}_{{ code_server_arch }}.deb"
+                  dest: "/var/cache/code-server_{{ code_server_version }}.deb"
+                  checksum: "sha256:{{ code_server_checksums[code_server_arch] }}"
+                  mode: "0644"
+
+              - name: Install the package
+                ansible.builtin.apt:
+                  deb: "/var/cache/code-server_{{ code_server_version }}.deb"
+                  allow_downgrade: true
+
+            always:
+              - name: Remove the downloaded package
+                ansible.builtin.file:
+                  path: "/var/cache/code-server_{{ code_server_version }}.deb"
+                  state: absent
+
+          - name: Install oauth2-proxy {{ code_server_proxy_version }}
+            when: ('v' ~ code_server_proxy_version ~ ' ') not in code_server_installed.stdout
+            notify: Restart code-server-proxy
+            block:
+              - name: Temporary directory
+                ansible.builtin.tempfile:
+                  state: directory
+                  suffix: code-server
+                register: code_server_tmp
+
+              - name: Download the release (checksum verified)
+                ansible.builtin.get_url:
+                  url: "https://github.com/oauth2-proxy/oauth2-proxy/releases/download/v{{ code_server_proxy_version }}/oauth2-proxy-v{{ code_server_proxy_version }}.linux-{{ code_server_arch }}.tar.gz"
+                  dest: "{{ code_server_tmp.path }}/oauth2-proxy.tar.gz"
+                  checksum: "sha256:{{ code_server_proxy_checksums[code_server_arch] }}"
+                  mode: "0644"
+
+              - name: Unpack
+                ansible.builtin.unarchive:
+                  src: "{{ code_server_tmp.path }}/oauth2-proxy.tar.gz"
+                  dest: "{{ code_server_tmp.path }}"
+                  remote_src: true
+
+              # A name of its own: an oauth2-proxy the host may already have
+              # for something else stays untouched
+              - name: Install the binary
+                ansible.builtin.copy:
+                  src: "{{ code_server_tmp.path }}/oauth2-proxy-v{{ code_server_proxy_version }}.linux-{{ code_server_arch }}/oauth2-proxy"
+                  dest: /usr/local/bin/code-server-proxy
+                  remote_src: true
+                  owner: root
+                  group: root
+                  mode: "0755"
+
+            always:
+              - name: Remove the temporary directory
+                ansible.builtin.file:
+                  path: "{{ code_server_tmp.path }}"
+                  state: absent
+                when: code_server_tmp.path is defined
+
+          - name: System user of the proxy
+            ansible.builtin.user:
+              name: "{{ code_server_proxy_user }}"
+              system: true
+              shell: /usr/sbin/nologin
+              home: /nonexistent
+              create_home: false
+
+          - name: Configuration directory
+            ansible.builtin.file:
+              path: "{{ code_server_etc }}"
+              state: directory
+              owner: root
+              group: "{{ code_server_proxy_user }}"
+              mode: "0750"
+
+          # --- secrets --------------------------------------------------------
+          - name: Log in to Vault
+            ansible.builtin.uri:
+              url: "{{ vault_url }}/v1/auth/approle/login"
+              method: POST
+              body_format: json
+              body:
+                role_id: "{{ vault_approle_id }}"
+                secret_id: "{{ vault_approle_secret }}"
+              validate_certs: "{{ code_server_vault_validate_certs }}"
+            register: code_server_vault_login
+            when: code_server_from_vault | bool
+            delegate_to: localhost
+            become: false
+            check_mode: false
+            changed_when: false
+            no_log: true
+
+          - name: Read the OIDC client from Vault
+            ansible.builtin.uri:
+              url: "{{ vault_url }}/v1/{{ code_server_vault_oidc_secret }}"
+              headers:
+                X-Vault-Token: "{{ code_server_vault_login.json.auth.client_token }}"
+              validate_certs: "{{ code_server_vault_validate_certs }}"
+            register: code_server_vault_oidc
+            when: code_server_vault_oidc_secret | length > 0
+            delegate_to: localhost
+            become: false
+            check_mode: false
+            no_log: true
+
+          - name: Set the OIDC client
+            ansible.builtin.set_fact:
+              code_server_client_id: "{{ code_server_vault_oidc.json.data.data.client_id if code_server_vault_oidc_secret | length > 0 else code_server_oidc_client_id }}"
+              code_server_client_secret: "{{ code_server_vault_oidc.json.data.data.client_secret if code_server_vault_oidc_secret | length > 0 else code_server_oidc_client_secret }}"
+            no_log: true
+
+          - name: Write the client secret
+            ansible.builtin.copy:
+              dest: "{{ code_server_etc }}/client-secret"
+              content: "{{ code_server_client_secret }}"
+              owner: root
+              group: "{{ code_server_proxy_user }}"
+              mode: "0640"
+            no_log: true
+            notify: Restart code-server-proxy
+
+          # 32 characters: the proxy takes 16, 24 or 32 bytes. Written once,
+          # a new one logs everybody out
+          - name: Create the cookie secret
+            ansible.builtin.shell: umask 077 && printf '%s' "$(openssl rand -hex 16)" > {{ code_server_etc }}/cookie-secret
+            args:
+              creates: "{{ code_server_etc }}/cookie-secret"
+            notify: Restart code-server-proxy
+
+          - name: Let the proxy read the cookie secret
+            ansible.builtin.file:
+              path: "{{ code_server_etc }}/cookie-secret"
+              owner: root
+              group: "{{ code_server_proxy_user }}"
+              mode: "0640"
+
+          # --- certificate ----------------------------------------------------
+          - name: Certificate from Vault PKI
+            when: code_server_issue_cert | bool
+            block:
+              - name: Is the certificate for this name and still long enough valid?
+                ansible.builtin.shell: |
+                  set -o pipefail
+                  openssl x509 -in {{ code_server_etc }}/tls.crt -noout -checkend {{ code_server_cert_renew_days | int * 86400 }} &&
+                  openssl x509 -in {{ code_server_etc }}/tls.crt -noout -checkhost {{ code_server_hostname | quote }} | grep 'does match'
+                args:
+                  executable: /bin/bash
+                register: code_server_cert_ok
+                changed_when: false
+                failed_when: false
+                check_mode: false
+
+              - name: Issue a certificate
+                ansible.builtin.uri:
+                  url: "{{ vault_url }}/v1/{{ code_server_vault_pki_mount }}/issue/{{ code_server_vault_pki_role }}"
+                  method: POST
+                  headers:
+                    X-Vault-Token: "{{ code_server_vault_login.json.auth.client_token }}"
+                  body_format: json
+                  body:
+                    common_name: "{{ code_server_hostname }}"
+                    ttl: "{{ code_server_cert_ttl }}"
+                  validate_certs: "{{ code_server_vault_validate_certs }}"
+                register: code_server_cert
+                when: code_server_cert_ok.rc != 0
+                delegate_to: localhost
+                become: false
+                changed_when: true
+                no_log: true
+
+              - name: Write certificate and key
+                ansible.builtin.copy:
+                  dest: "{{ code_server_etc }}/{{ item.name }}"
+                  content: "{{ item.content }}\n"
+                  owner: root
+                  group: "{{ code_server_proxy_user }}"
+                  mode: "0640"
+                loop:
+                  - name: tls.key
+                    content: "{{ code_server_cert.json.data.private_key | default('') }}"
+                  - name: tls.crt
+                    content: "{{ ([code_server_cert.json.data.certificate | default('')] + (code_server_cert.json.data.ca_chain | default([]))) | join('\n') }}"
+                loop_control:
+                  label: "{{ item.name }}"
+                when:
+                  - code_server_cert_ok.rc != 0
+                  - not ansible_check_mode
+                no_log: true
+                notify: Restart code-server-proxy
+
+          - name: Certificate from files on the VM
+            ansible.builtin.copy:
+              src: "{{ item.src }}"
+              dest: "{{ code_server_etc }}/{{ item.dest }}"
+              remote_src: true
+              owner: root
+              group: "{{ code_server_proxy_user }}"
+              mode: "0640"
+            loop:
+              - {src: "{{ code_server_tls_key_file }}", dest: tls.key}
+              - {src: "{{ code_server_tls_cert_file }}", dest: tls.crt}
+            when: not (code_server_issue_cert | bool)
+            notify: Restart code-server-proxy
+
+          # --- code-server ----------------------------------------------------
+          # setgid: the socket gets the proxy's group, whatever group the
+          # user's service runs with. Group and others cannot list it
+          - name: Directory of the socket
+            ansible.builtin.copy:
+              dest: /etc/tmpfiles.d/code-server.conf
+              mode: "0644"
+              content: |
+                # Managed by sthings.baseos.code_server
+                d /run/code-server 2710 {{ code_server_user }} {{ code_server_proxy_user }} -
+            register: code_server_tmpfiles
+
+          - name: Create the directory now
+            ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/code-server.conf
+            changed_when: code_server_tmpfiles is changed
+
+          # No NoNewPrivileges or ProtectSystem here: this is the user's shell,
+          # sudo and apt must work as over SSH
+          - name: Unit of code-server
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/code-server-vm.service
+              mode: "0644"
+              content: |
+                # Managed by sthings.baseos.code_server
+                [Unit]
+                Description=VS Code in the browser for {{ code_server_user }} (login: code-server-proxy)
+                After=network-online.target
+                Wants=network-online.target
+
+                [Service]
+                User={{ code_server_user }}
+                WorkingDirectory={{ code_server_folder }}
+                ExecStart=/usr/bin/code-server --auth=none --socket={{ code_server_socket }} --socket-mode=660 --disable-telemetry --disable-update-check {{ code_server_folder }}
+                Restart=always
+                RestartSec=5
+
+                [Install]
+                WantedBy=multi-user.target
+            notify: Restart code-server
+
+          # --- login ----------------------------------------------------------
+          - name: Users who may log in
+            ansible.builtin.copy:
+              dest: "{{ code_server_etc }}/users"
+              content: "{{ code_server_allowed_users | join('\n') }}\n"
+              owner: root
+              group: "{{ code_server_proxy_user }}"
+              mode: "0640"
+            notify: Restart code-server-proxy
+
+          - name: Configuration of the proxy
+            ansible.builtin.copy:
+              dest: "{{ code_server_etc }}/proxy.cfg"
+              owner: root
+              group: "{{ code_server_proxy_user }}"
+              mode: "0640"
+              content: |
+                # Managed by sthings.baseos.code_server
+                provider = "oidc"
+                oidc_issuer_url = "{{ code_server_oidc_issuer }}"
+                client_id = "{{ code_server_client_id }}"
+                client_secret_file = "{{ code_server_etc }}/client-secret"
+                redirect_url = "https://{{ code_server_hostname }}/oauth2/callback"
+                scope = "openid profile email"
+                code_challenge_method = "S256"
+                skip_provider_button = true
+                # the users file is compared with this claim
+                oidc_email_claim = "{{ code_server_oidc_claim }}"
+                authenticated_emails_file = "{{ code_server_etc }}/users"
+                {% if code_server_oidc_claim != 'email' %}
+                # email_verified says nothing about a login name
+                insecure_oidc_allow_unverified_email = true
+                {% endif %}
+                cookie_secret_file = "{{ code_server_etc }}/cookie-secret"
+                cookie_name = "__Host-code-server"
+                cookie_secure = true
+                cookie_expire = "{{ code_server_session_expire }}"
+                upstreams = [ "unix://{{ code_server_socket }}" ]
+                # NOT what it says: the separate WebSocket proxy cannot dial a unix
+                # socket (502, v7.15.6). Without it the normal handler passes the
+                # upgrade through, and editor and terminal need it
+                proxy_websockets = false
+                http_address = "-"
+                https_address = ":443"
+                tls_cert_file = "{{ code_server_etc }}/tls.crt"
+                tls_key_file = "{{ code_server_etc }}/tls.key"
+                silence_ping_logging = true
+            notify: Restart code-server-proxy
+
+          - name: Unit of the proxy
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/code-server-proxy.service
+              mode: "0644"
+              content: |
+                # Managed by sthings.baseos.code_server
+                [Unit]
+                Description=OIDC login in front of code-server (oauth2-proxy)
+                After=network-online.target code-server-vm.service
+                Wants=network-online.target code-server-vm.service
+
+                [Service]
+                User={{ code_server_proxy_user }}
+                Group={{ code_server_proxy_user }}
+                ExecStart=/usr/local/bin/code-server-proxy --config={{ code_server_etc }}/proxy.cfg
+                # it exits when the issuer does not answer at start
+                Restart=always
+                RestartSec=5
+                AmbientCapabilities=CAP_NET_BIND_SERVICE
+                CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+                NoNewPrivileges=true
+                ProtectSystem=strict
+                ProtectHome=true
+                PrivateTmp=true
+
+                [Install]
+                WantedBy=multi-user.target
+            notify: Restart code-server-proxy
+
+          - name: Enable and start both services
+            ansible.builtin.systemd:
+              name: "{{ item }}"
+              state: started
+              enabled: true
+              daemon_reload: true
+            loop: [code-server-vm, code-server-proxy]
+            when: not ansible_check_mode
+
+          - name: Check whether ufw is active
+            ansible.builtin.command: ufw status
+            register: code_server_ufw
+            changed_when: false
+            failed_when: false
+            check_mode: false
+
+          - name: Allow HTTPS in ufw
+            community.general.ufw:
+              rule: allow
+              port: "443"
+              proto: tcp
+              from_ip: "{{ code_server_ufw_from }}"
+              comment: code-server
+            when: "'Status: active' in code_server_ufw.stdout | default('')"
+
+          - name: Apply pending restarts
+            ansible.builtin.meta: flush_handlers
+
+          # --- and prove it ---------------------------------------------------
+          - name: Prove that it works and is closed
+            when: not ansible_check_mode
+            block:
+              - name: Check that code-server answers on its socket
+                ansible.builtin.uri:
+                  url: http://localhost/healthz
+                  unix_socket: "{{ code_server_socket }}"
+                register: code_server_health
+                retries: 20
+                delay: 3
+                until: code_server_health.status == 200
+
+              # by address: the check must not depend on DNS. The name in the
+              # certificate was checked above
+              - name: Check that without a login the browser is sent to the issuer
+                ansible.builtin.uri:
+                  url: https://127.0.0.1/
+                  headers:
+                    Host: "{{ code_server_hostname }}"
+                    Accept: text/html
+                  follow_redirects: none
+                  validate_certs: false
+                  status_code: 302
+                register: code_server_login
+                retries: 20
+                delay: 3
+                until: code_server_login.status == 302
+                failed_when: >-
+                  code_server_login.status != 302 or
+                  not code_server_login.location.startswith(code_server_oidc_issuer | regex_replace('/$', ''))
+
+              - name: URL
+                ansible.builtin.debug:
+                  msg: "VS Code: https://{{ code_server_hostname }} (login: {{ code_server_allowed_users | join(', ') }})"
+
+        handlers:
+          - name: Restart code-server
+            ansible.builtin.systemd:
+              name: code-server-vm
+              state: restarted
+              daemon_reload: true
+
+          - name: Restart code-server-proxy
+            ansible.builtin.systemd:
+              name: code-server-proxy
+              state: restarted
+              daemon_reload: true
