@@ -18,11 +18,11 @@ on:
       dagger-module-version:
         description: DAGGER MODULE VERSION
         type: string
-        default: v0.143.0
+        default: v1.0.0
       dagger-version:
         description: DAGGER VERSION
         type: string
-        default: v0.21.12
+        default: v1.0.0
 
 # THE MANUAL RE-RELEASE PATH. SINCE RELEASES ONLY HAPPEN ON MERGE TO MAIN,
 # THIS IS HOW A COLLECTION IS REBUILT AND REPUBLISHED WITHOUT A CODE CHANGE -
@@ -38,7 +38,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: stuttgart-things/github-workflow-templates/.github/workflows/call-ansible-collection.yaml@27ec1fc04fac8e0e7fcc1c57094575fa1ca34eec # main
+    uses: stuttgart-things/github-workflow-templates/.github/workflows/call-ansible-collection.yaml@0c3573cede410d6f5644a2017a88328e4f4951f2 # v3.0.0
     with:
       runs-on: ubuntu-latest
       environment-name: k8s
