@@ -5,6 +5,14 @@
   ],
   "packageRules": [
     {
+      "description": "GIVE A COMPROMISED UPSTREAM RELEASE TIME TO BE NOTICED BEFORE IT IS MIRRORED",
+      "matchFileNames": [
+        "mirror/collections.yaml"
+      ],
+      "minimumReleaseAge": "7 days",
+      "semanticCommitScope": "mirror"
+    },
+    {
       "description": "ONE PR PER ROLE, COVERING EVERY COLLECTION THAT PINS IT. SHARED ROLES HAD DRIFTED UP TO 4 YEARS APART BECAUSE EACH PIN WAS BUMPED SEPARATELY - GROUPING THEM MAKES THAT REGRESSION IMPOSSIBLE TO REINTRODUCE ONE FILE AT A TIME. separateMajorMinor IS OFF BECAUSE THESE ROLES ARE CALVER: THE 'MAJOR' IS THE YEAR, SO LEAVING IT ON SPLIT ONE ROLE INTO A PER-YEAR PR AND OFFERED POINTLESS INTERMEDIATE HOPS LIKE 2025.01.14 -> 2025.03.27 ALONGSIDE 2025.01.14 -> 2026.07.15",
       "matchFileNames": [
         "collections/*/collection.yaml"
@@ -69,6 +77,18 @@
     }
   ],
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "UPSTREAM COLLECTIONS MIRRORED AS RELEASES OF THIS REPO. TAG AND COMMIT MOVE TOGETHER, mirror/build.sh REFUSES A PAIR THAT DOES NOT MATCH",
+      "fileMatch": [
+        "^mirror/collections\\.yaml$"
+      ],
+      "matchStrings": [
+        "repository: (?<depName>\\S+)\\s+tag: (?<currentValue>\\S+)\\s+commit: (?<currentDigest>[0-9a-f]{40})"
+      ],
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "semver"
+    },
     {
       "customType": "regex",
       "description": "STUTTGART-THINGS ROLE PINS IN THE requirements: | BLOCK OF collections/*/collection.yaml. depName IS DERIVED FROM THE src: URL, SO NO # datasource= COMMENT IS NEEDED - THAT MATTERS BECAUSE THE BLOCK IS COPIED VERBATIM INTO THE BUILT COLLECTION, SO ANY COMMENT ADDED HERE WOULD SHIP IN THE ARTIFACT",

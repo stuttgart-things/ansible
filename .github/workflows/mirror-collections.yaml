@@ -1,0 +1,91 @@
+---
+name: Mirror Collections
+on:
+  pull_request:
+    paths:
+      - 'mirror/**'
+      - '.github/workflows/mirror-collections.yaml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'mirror/**'
+      - '.github/workflows/mirror-collections.yaml'
+  # Publishes what is missing, e.g. after a failed run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ansible_core_version: 2.22.1 # datasource=pypi depName=ansible-core
+
+# Two runs would try to create the same release. A waiting run that is replaced
+# loses nothing: every run publishes all that is missing.
+concurrency:
+  group: mirror-collections-${{ github.ref }}
+
+jobs:
+  Build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Install ansible-core
+        run: pip install "ansible-core==${ansible_core_version}"
+
+      - name: Build and check the collections
+        run: mirror/build.sh /tmp/collections
+
+      - name: Upload the collections
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collections
+          path: /tmp/collections
+
+  Publish:
+    needs: Build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the releases
+      id-token: write # signs the attestation
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout Project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the collections
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: collections
+          path: /tmp/collections
+
+      - name: Drop what is already released
+        id: missing
+        run: |
+          mirror/publish.sh missing /tmp/collections
+          echo "count=$(find /tmp/collections -name '*.tar.gz' | wc -l)" >>"$GITHUB_OUTPUT"
+
+      - name: Attest Build Provenance
+        if: steps.missing.outputs.count != '0'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: /tmp/collections/*.tar.gz
+
+      - name: Create the releases
+        if: steps.missing.outputs.count != '0'
+        run: mirror/publish.sh release /tmp/collections
