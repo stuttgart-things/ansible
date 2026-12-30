@@ -52,3 +52,7 @@ Build pipeline stages (all via Dagger):
 - Collections: baseos, container, rke (`sthings.awx` was retired, #1442; its last release `sthings-awx-26.1105.1526` stays for reference)
 - Task runner: [Taskfile](https://taskfile.dev/) (`Taskfile.yaml`)
 - Testing: Molecule (requires venv: `task setup-venv && source .venv/bin/activate && task setup-molecule`)
+
+## Upstream collections
+
+Not installed from Galaxy, but from releases of this repo, built from the git tags of the projects. `mirror/collections.yaml` decides what is published, `requirements.yaml`, `molecule/requirements.yaml` and `templates/requirements-data*.yaml` use it. A new version first has to be published, then the other files can use it. See `mirror/README.md`.

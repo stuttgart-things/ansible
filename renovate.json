@@ -210,6 +210,23 @@
       "depNameTemplate": "stuttgart-things/helm",
       "packageNameTemplate": "https://github.com/stuttgart-things/helm",
       "currentValueTemplate": "main"
+    },
+    {
+      "customType": "regex",
+      "description": "UPSTREAM COLLECTIONS INSTALLED FROM THE RELEASES OF THIS REPO THAT mirror/ PUBLISHES. THE VERSION IS IN THE TAG AND IN THE FILE NAME",
+      "fileMatch": [
+        "^requirements\\.yaml$",
+        "^molecule/requirements\\.yaml$",
+        "^templates/requirements-data(-upstream)?\\.yaml$"
+      ],
+      "matchStrings": [
+        "releases/download/(?<depName>(?:ansible|community|kubernetes|vmware)-[a-z0-9_]+)-(?<currentValue>\\d+\\.\\d+\\.\\d+)/[a-z0-9_.-]+\\.tar\\.gz"
+      ],
+      "autoReplaceStringTemplate": "releases/download/{{{depName}}}-{{{newValue}}}/{{{depName}}}-{{{newValue}}}.tar.gz",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "stuttgart-things/ansible",
+      "extractVersionTemplate": "^{{{depName}}}-(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
     }
   ],
   "customDatasources": {

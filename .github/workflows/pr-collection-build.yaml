@@ -247,6 +247,8 @@ jobs:
       - name: Molecule Test
         env:
           MOLECULE_DOCKER_COMMAND: /lib/systemd/systemd
+          # molecule/baseos INSTALLS requirements.yaml FROM THIS COMMIT, NOT FROM main
+          REQUIREMENTS_REF: ${{ github.event.pull_request.head.sha }}
         run: molecule test -s ${{ steps.scenario.outputs.scenario }}
         shell: bash
 
