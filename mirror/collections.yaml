@@ -45,8 +45,8 @@ collections:
     commit: e4f1d6f28928e152e421e909b7688e6763a9ce33
   - name: kubernetes.core
     repository: ansible-collections/kubernetes.core
-    tag: 6.6.0
-    commit: e91b3171ea9bb55f2fc0c3fc7ab06fb571f05ddc
+    tag: 6.6.1
+    commit: 0eb85c918f08bb1fa3419b3681a27944b9a28768
   # Dependency of community.vmware
   - name: vmware.vmware
     repository: ansible-collections/vmware.vmware
