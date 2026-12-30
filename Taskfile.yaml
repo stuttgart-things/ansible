@@ -10,7 +10,7 @@ vars:
   BRANCH:
     sh: if [ $(git rev-parse --abbrev-ref HEAD) != "main" ]; then echo $(git rev-parse --abbrev-ref HEAD); else echo main ; fi
   DAGGER_ANSIBLE_MODULE: github.com/stuttgart-things/dagger/ansible
-  DAGGER_ANSIBLE_MODULE_VERSION: v0.143.0
+  DAGGER_ANSIBLE_MODULE_VERSION: v1.0.0
 
 # PRECONDITION TO CHECK IF THE VIRTUAL ENVIRONMENT IS ACTIVATED
 venv-precondition: &venv
@@ -119,7 +119,7 @@ tasks:
 
         dagger call --progress plain -m github.com/sagikazarmark/daggerverse/gh@main \
         release create --repo {{ .GH_REPO }} \
-        --token=env:GITHUB_TOKEN \
+        --token=env://GITHUB_TOKEN \
         --files ${ARTIFACT_PATH} \
         --notes "release ${RELEASE_TAG}" \
         --tag ${RELEASE_TAG} \

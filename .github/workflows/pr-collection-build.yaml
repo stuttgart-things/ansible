@@ -166,13 +166,12 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: stuttgart-things/github-workflow-templates/.github/workflows/call-ansible-collection.yaml@27ec1fc04fac8e0e7fcc1c57094575fa1ca34eec # main
+    uses: stuttgart-things/github-workflow-templates/.github/workflows/call-ansible-collection.yaml@0c3573cede410d6f5644a2017a88328e4f4951f2 # v3.0.0
     with:
       runs-on: ubuntu-latest
       environment-name: k8s
       collection-directory: ${{ matrix.collection-directory }}
-      dagger-module-version: v0.143.0
-      dagger-version: v0.21.12
+      dagger-module-version: v1.0.0
       branch-name: ${{ github.event.pull_request.head.ref }}
       # BUILD ONLY - THE ARTIFACT IS UPLOADED FOR REVIEW BUT NOT PUBLISHED.
       # RELEASES ARE CUT BY main-collection-build.yaml ON MERGE TO MAIN
