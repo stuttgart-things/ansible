@@ -36,7 +36,9 @@ playbooks:
           # allow-all | balanced | deny-all. Without one every `sbx create`
           # fails. Init is one-time -- an existing policy is kept; change it
           # with `sbx policy reset` + `sbx policy init <policy>`.
-          sbx_network_policy: balanced
+          # deny-all: a sandbox reaches only what its kit or a policy rule
+          # allows, so no package registries or git hosts by default.
+          sbx_network_policy: deny-all
           # Docker sign-in, off by default. A user already signed in is left
           # alone unless sbx_login_force=true (e.g. after rotating the PAT).
           sbx_login: false
