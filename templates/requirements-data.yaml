@@ -1,15 +1,23 @@
 ---
-gitCollections:
-  ansible.netcommon: 8.6.2
-  ansible.posix: 2.2.2
-  community.crypto: 3.3.0
-  community.docker: 5.2.2
-  community.general: 13.3.0
-  community.hashi_vault: 7.1.0
-  community.vmware: 6.2.1
-  kubernetes.core: 6.5.0
+# Collections installed from Galaxy by name and version. Empty, as everything we
+# need is mirrored (mirror/README.md).
+gitCollections: {}
 
 artifactCollections:
+  # Upstream collections, from the releases that mirror/ publishes instead of
+  # from Galaxy. Their dependencies are listed too, see mirror/README.md.
+  - https://github.com/stuttgart-things/ansible/releases/download/ansible-netcommon-8.8.1/ansible-netcommon-8.8.1.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/ansible-posix-2.2.2/ansible-posix-2.2.2.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/ansible-utils-6.1.1/ansible-utils-6.1.1.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/community-crypto-3.7.0/community-crypto-3.7.0.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/community-docker-5.4.2/community-docker-5.4.2.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/community-general-14.1.0/community-general-14.1.0.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/community-hashi_vault-7.1.0/community-hashi_vault-7.1.0.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/community-library_inventory_filtering_v1-1.1.5/community-library_inventory_filtering_v1-1.1.5.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/community-vmware-7.0.0/community-vmware-7.0.0.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/kubernetes-core-6.6.0/kubernetes-core-6.6.0.tar.gz
+  - https://github.com/stuttgart-things/ansible/releases/download/vmware-vmware-2.13.0/vmware-vmware-2.13.0.tar.gz
+  # Our own collections
   - https://github.com/stuttgart-things/ansible/releases/download/sthings-container-26.1002.1398/sthings-container-26.1002.1398.tar.gz
   - https://github.com/stuttgart-things/ansible/releases/download/sthings-baseos-26.1003.1399/sthings-baseos-26.1003.1399.tar.gz
   - https://github.com/stuttgart-things/ansible/releases/download/sthings-rke-26.1003.1401/sthings-rke-26.1003.1401.tar.gz
