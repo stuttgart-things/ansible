@@ -7,9 +7,10 @@ playbooks:
         become: true
 
         vars:
-          dagger_version: 0.21.12 # datasource=github-tags depName=dagger/dagger
-          dagger_engine_name: "dagger-engine-{{ dagger_version }}"
-          dagger_engine_image: "registry.dagger.io/engine:{{ dagger_version }}"
+          dagger_version: 1.0.1 # datasource=github-tags depName=dagger/dagger
+          # The CLI of the same version only uses a container with exactly this name.
+          dagger_engine_name: "dagger-engine-v{{ dagger_version }}"
+          dagger_engine_image: "registry.dagger.io/engine:v{{ dagger_version }}"
           dagger_ca_dest_dir: "{{ ansible_env.HOME }}/.config/dagger/ca-certificates"
           dagger_ca_certificates: []
           # Example:

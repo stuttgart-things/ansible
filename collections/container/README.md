@@ -64,7 +64,7 @@ ansible-galaxy collection install https://github.com/stuttgart-things/ansible/re
 
 | Playbook | Description |
 |----------|-------------|
-| `sthings.container.dagger` | Deploy Dagger engine container (v0.20.3) with custom CA support |
+| `sthings.container.dagger` | Deploy Dagger engine container (v1.0.1) with custom CA support. Replaces all running `dagger-engine-*` containers |
 
 ### Edge / Composite
 
@@ -133,7 +133,7 @@ Profiles are used with `sthings.container.deploy_to_k8s -e profile=<name>`:
 | kubectx, kubens | 0.11.0 |
 | kind | 0.31.0 |
 | cilium-cli | 0.19.2 |
-| dagger | 0.20.3 |
+| dagger | 1.0.1 |
 | skopeo | 1.22.0 |
 | velero | 1.18.0 |
 | argocd | 3.3.3 |
