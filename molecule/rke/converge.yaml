@@ -11,6 +11,9 @@
 - name: Syntax check rke2 workflow
   ansible.builtin.import_playbook: sthings.rke.rke2_workflow
 
+- name: Syntax check rke2 worker join
+  ansible.builtin.import_playbook: sthings.rke.rke2_join_worker
+
 - name: Syntax check rke2 api token
   ansible.builtin.import_playbook: sthings.rke.api_token
 

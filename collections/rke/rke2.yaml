@@ -198,6 +198,169 @@ playbooks:
         roles:
           - role: sthings.rke.deploy_configure_rke
 
+  # ADDS WORKERS TO A RUNNING RKE2 CLUSTER. rke2 AND rke2_workflow CAN DO THAT
+  # TOO, BUT THEIR PLAY RUNS ON THE SERVER AS WELL: IT RESTARTS rke2-server
+  # THERE (restart_rke2_already_running) AND RUNS `cilium upgrade`. HERE THE
+  # SERVER IS ONLY READ, EXCEPT FOR THE LABELS OF THE NEW NODE.
+  - name: rke2_join_worker
+    play: | #pragma: allowlist secret
+      - hosts: workers
+        gather_facts: true
+        become: true
+
+        vars:
+          rke_state: present
+          rke_version: 2
+          rke2_airgapped_installation: true
+          prepare_rancher_ha_nodes: true
+          cluster_setup: multinode
+          disableKubeProxy: true
+          disable_rke2_components:
+            - rke2-ingress-nginx
+            - rke2-snapshot-controller
+            - rke2-snapshot-controller-crd
+            - rke2-snapshot-validation-webhook
+          rke2_cni: none
+          # THE CLUSTER'S CILIUM DaemonSet COVERS THE NEW NODE
+          install_cilium: false
+          fetch_kubeconfig: false
+
+          # LABELS FOR THE NEW NODE, SET ONCE IT HAS REGISTERED
+          rke2_join_node_labels: {}
+          # OPTIONAL key=value THE RUN WAITS FOR ON THE NODE, FOR SOMETHING THE
+          # CLUSTER INSTALLS THERE ITSELF (katacontainers.io/kata-runtime=true)
+          rke2_join_wait_for_label: ""
+          rke2_join_wait_retries: 120
+          rke2_join_wait_delay: 15
+          # REFUSE A HOST WITHOUT /dev/kvm BEFORE ANYTHING IS INSTALLED
+          rke2_join_require_kvm: false
+
+          rke2_join_server: "{{ groups['initial_master_node'] | default([]) | first | default('') }}"
+          rke2_join_kubectl: >-
+            /var/lib/rancher/rke2/bin/kubectl
+            --kubeconfig /etc/rancher/rke2/rke2.yaml
+          rke2_join_node: "{{ (rke2_worker_node_name | default(ansible_nodename)) | lower }}"
+
+        pre_tasks:
+          - name: Include vars
+            ansible.builtin.include_vars: "{{ path_to_vars_file }}.yaml"
+            when: path_to_vars_file is defined
+
+          - name: Check the inventory
+            ansible.builtin.assert:
+              that:
+                - groups['initial_master_node'] | default([]) | length == 1
+                - inventory_hostname not in groups['initial_master_node']
+              fail_msg: initial_master_node needs exactly the one running server, and no host of workers
+              quiet: true
+
+          - name: Look for /dev/kvm
+            ansible.builtin.stat:
+              path: /dev/kvm
+            register: rke2_join_kvm
+            when: rke2_join_require_kvm | bool
+
+          - name: Refuse a host without /dev/kvm
+            ansible.builtin.assert:
+              that: rke2_join_kvm.stat.exists
+              fail_msg: no /dev/kvm - the VM needs CPU type host and a hypervisor with nested virtualization
+              quiet: true
+            when: rke2_join_require_kvm | bool
+
+          - name: Look for an etcd of its own
+            ansible.builtin.stat:
+              path: /var/lib/rancher/rke2/server/db/etcd
+            register: rke2_join_etcd
+
+          - name: Refuse a host that is a cluster of its own
+            ansible.builtin.assert:
+              that: not rke2_join_etcd.stat.exists
+              fail_msg: this host runs an RKE2 server with etcd, it cannot join as a worker
+              quiet: true
+
+          # THE ROLE TAKES THE SERVER'S ADDRESS FROM ITS FACTS
+          - name: Gather facts of the server
+            ansible.builtin.setup:
+              gather_subset: [network]
+            delegate_to: "{{ rke2_join_server }}"
+            delegate_facts: true
+
+          # A WORKER MUST NOT BE NEWER THAN ITS SERVER, SO THE VERSION IS READ
+          # THERE AND NOT CONFIGURED
+          - name: Read the RKE2 version of the server
+            ansible.builtin.command: /usr/local/bin/rke2 --version
+            delegate_to: "{{ rke2_join_server }}"
+            register: rke2_join_version
+            changed_when: false
+
+          - name: Use the RKE2 version of the server
+            ansible.builtin.set_fact:
+              rke2_k8s_version: "{{ rke2_join_version.stdout | regex_search('v([0-9.]+)\\+(rke2r[0-9]+)', '\\1') | first }}"
+              rke2_release_kind: "{{ rke2_join_version.stdout | regex_search('v([0-9.]+)\\+(rke2r[0-9]+)', '\\2') | first }}"
+
+          - name: Read the join token from the server
+            ansible.builtin.slurp:
+              src: /var/lib/rancher/rke2/server/node-token
+            delegate_to: "{{ rke2_join_server }}"
+            register: rke2_join_token
+            no_log: true
+
+          - name: Use the join token
+            ansible.builtin.set_fact:
+              rke2_shared_token: "{{ rke2_join_token.content | b64decode | trim }}"
+            no_log: true
+
+          - name: Look for a node of this name
+            ansible.builtin.command: "{{ rke2_join_kubectl }} get node {{ rke2_join_node }} --ignore-not-found -o name"
+            delegate_to: "{{ rke2_join_server }}"
+            register: rke2_join_existing
+            changed_when: false
+
+          - name: Look for a running RKE2
+            ansible.builtin.command: systemctl is-active rke2-server.service
+            register: rke2_join_active
+            changed_when: false
+            failed_when: false
+
+          # RKE2 KEEPS A PASSWORD PER NODE NAME: A NEW HOST UNDER AN OLD NAME IS
+          # TURNED AWAY UNTIL THE OLD NODE IS DELETED
+          - name: Refuse a name that another host has
+            ansible.builtin.assert:
+              that: rke2_join_existing.stdout | length == 0 or rke2_join_active.stdout == 'active'
+              fail_msg: "node {{ rke2_join_node }} exists in the cluster, but RKE2 does not run on this host"
+              quiet: true
+
+          # A SECOND RUN LEAVES A NODE THAT HAS JOINED RUNNING
+          - name: Do not restart a worker that has joined
+            ansible.builtin.set_fact:
+              restart_rke2_already_running: "{{ rke2_join_active.stdout != 'active' }}"
+
+        roles:
+          - role: sthings.rke.deploy_configure_rke
+
+        post_tasks:
+          - name: Wait until the node is Ready
+            ansible.builtin.command: "{{ rke2_join_kubectl }} wait --for=condition=Ready node/{{ rke2_join_node }} --timeout=600s"
+            delegate_to: "{{ rke2_join_server }}"
+            changed_when: false
+
+          - name: Label the node
+            ansible.builtin.command: "{{ rke2_join_kubectl }} label node {{ rke2_join_node }} {{ item.key }}={{ item.value }} --overwrite"
+            loop: "{{ rke2_join_node_labels | dict2items }}"
+            delegate_to: "{{ rke2_join_server }}"
+            register: rke2_join_labelled
+            changed_when: "'not labeled' not in rke2_join_labelled.stdout"
+
+          - name: Wait for the label the cluster sets
+            ansible.builtin.command: "{{ rke2_join_kubectl }} get node {{ rke2_join_node }} -l {{ rke2_join_wait_for_label }} -o name"
+            delegate_to: "{{ rke2_join_server }}"
+            register: rke2_join_waited
+            until: rke2_join_waited.stdout | length > 0
+            retries: "{{ rke2_join_wait_retries }}"
+            delay: "{{ rke2_join_wait_delay }}"
+            changed_when: false
+            when: rke2_join_wait_for_label | length > 0
+
   - name: api_token
     play: |
       ---

@@ -30,6 +30,7 @@ ansible-galaxy collection install https://github.com/stuttgart-things/ansible/re
 | `sthings.rke.rke2` | Deploy multi-node RKE2 cluster (default k8s v1.36.5) with Cilium, registry mirrors, and LB IP pool |
 | `sthings.rke.rke2_cluster` | Deploy single-node RKE2 cluster (default k8s v1.36.5) with airgapped installation |
 | `sthings.rke.rke2_workflow` | General RKE2 deployment workflow using vars file |
+| `sthings.rke.rke2_join_worker` | Add workers to a running RKE2 cluster without touching its server |
 | `sthings.rke.upload_kubeconfig_vault` | Fetch kubeconfig from cluster and upload to HashiCorp Vault |
 | `sthings.rke.api_token` | Create Rancher API tokens with configurable TTL |
 
@@ -65,6 +66,24 @@ ansible-galaxy collection install https://github.com/stuttgart-things/ansible/re
 | `cilium_lbrange_start_ip` | `192.168.5.10` | Cilium LB IP pool start |
 | `cilium_lbrange_stop_ip` | `192.168.5.20` | Cilium LB IP pool end |
 | `rke2_registry_mirrors` | docker.io | Registry mirror configuration |
+
+### RKE2 Worker Join
+
+`rke2_join_worker` runs on the hosts in `workers` only. The one host in
+`initial_master_node` is the running server: the play reads its RKE2 version and
+join token over SSH and sets labels on the new node there, nothing else. The
+other RKE2 plays restart `rke2-server` and run `cilium upgrade` on it.
+
+The worker joins as an RKE2 server without etcd and control plane, so the
+**server token** is in its `/etc/rancher/rke2/config.yaml`: root on a worker is
+as good as admin on the cluster.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `rke2_join_node_labels` | `{}` | Labels for the new node |
+| `rke2_join_wait_for_label` | `""` | `key=value` to wait for on the node, e.g. `katacontainers.io/kata-runtime=true` |
+| `rke2_join_wait_retries` / `rke2_join_wait_delay` | `120` / `15` | How long to wait for it (30 minutes) |
+| `rke2_join_require_kvm` | `false` | Refuse a host without `/dev/kvm` |
 
 ### K3s Variables
 
