@@ -351,8 +351,9 @@ playbooks:
             register: rke2_join_labelled
             changed_when: "'not labeled' not in rke2_join_labelled.stdout"
 
+          # A FIELD SELECTOR: kubectl get TAKES NO NAME TOGETHER WITH -l
           - name: Wait for the label the cluster sets
-            ansible.builtin.command: "{{ rke2_join_kubectl }} get node {{ rke2_join_node }} -l {{ rke2_join_wait_for_label }} -o name"
+            ansible.builtin.command: "{{ rke2_join_kubectl }} get nodes --field-selector metadata.name={{ rke2_join_node }} -l {{ rke2_join_wait_for_label }} -o name"
             delegate_to: "{{ rke2_join_server }}"
             register: rke2_join_waited
             until: rke2_join_waited.stdout | length > 0
